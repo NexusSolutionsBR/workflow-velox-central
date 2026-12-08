@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
-from sqlmodel import select, desc, col
-from typing import Annotated, Any
+from sqlmodel import select, desc, col, func, or_
+from typing import Annotated, Any, Optional
 import json
 
 from app.core.security import DbSessionDep, AdminUserDep
@@ -13,10 +13,30 @@ router = APIRouter()
 def get_audit_logs(
     current_user: AdminUserDep,
     session: DbSessionDep,
-    limit: Annotated[int, Query(le=1000)] = 100,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    page: Annotated[int, Query(ge=1)] = 1,
+    per_page: Annotated[int, Query(ge=1, le=200)] = 50,
+    search: Annotated[Optional[str], Query(max_length=200)] = None,
 ):
-    statement = select(AuditLog).order_by(desc(AuditLog.created_at)).offset(offset).limit(limit)
+    """Logs de auditoria paginados (mais recentes primeiro). `search` filtra por
+    ficha, sessão ou ação (contém, sem diferenciar maiúsculas)."""
+    filters = []
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        filters.append(or_(
+            col(AuditLog.ficha).ilike(term),
+            col(AuditLog.session_id).ilike(term),
+            col(AuditLog.action).ilike(term),
+        ))
+
+    total = session.exec(select(func.count()).select_from(AuditLog).where(*filters)).one()
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages)
+
+    statement = (
+        select(AuditLog).where(*filters)
+        .order_by(desc(AuditLog.created_at))
+        .offset((page - 1) * per_page).limit(per_page)
+    )
     logs = session.exec(statement).all()
 
     user_ids = {log.user_id for log in logs if log.user_id}
@@ -49,4 +69,4 @@ def get_audit_logs(
             "created_at": log.created_at.isoformat()
         })
 
-    return {"data": result, "total": len(result)}
+    return {"data": result, "total": total, "page": page, "perPage": per_page, "pages": pages}

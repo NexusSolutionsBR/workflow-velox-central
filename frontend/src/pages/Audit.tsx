@@ -1,6 +1,6 @@
-import { useState, useEffect, Fragment } from 'react';
+import { useState, useEffect, useCallback, Fragment } from 'react';
 import api from '../api';
-import { RefreshCw, Search, ChevronDown, ChevronUp, AlertCircle, FileText } from 'lucide-react';
+import { RefreshCw, Search, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, AlertCircle, FileText } from 'lucide-react';
 import './Audit.css';
 
 interface AuditLog {
@@ -18,31 +18,57 @@ interface AuditLog {
   created_at: string;
 }
 
+const PER_PAGE = 50;
+
 export const Audit = () => {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [pages, setPages] = useState(1);
 
-
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.get('/audit', { params: { limit: 1000 } });
+      const params: Record<string, string | number> = { page, per_page: PER_PAGE };
+      if (search) params.search = search;
+      const res = await api.get('/audit', { params });
       setLogs(res.data.data || []);
+      setTotal(res.data.total ?? 0);
+      setPages(res.data.pages ?? 1);
+      if (res.data.page && res.data.page !== page) setPage(res.data.page);
     } catch (e: any) {
       setError(e.response?.data?.detail || 'Erro ao carregar logs de auditoria');
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, search]);
 
   useEffect(() => {
     fetchLogs();
-  }, []);
+  }, [fetchLogs]);
+
+  // Busca no servidor (todas as páginas), com espera curta enquanto digita.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const term = searchTerm.trim();
+      if (term !== search) {
+        setSearch(term);
+        setPage(1);
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [searchTerm, search]);
+
+  const goToPage = (p: number) => {
+    setExpandedId(null);
+    setPage(Math.min(Math.max(1, p), pages));
+  };
 
   const toggleExpand = (id: string) => {
     setExpandedId(expandedId === id ? null : id);
@@ -71,21 +97,16 @@ export const Audit = () => {
     }
   };
 
-  const filteredLogs = logs.filter(log => {
-    const searchLower = searchTerm.toLowerCase();
-    return (
-      (log.ficha && log.ficha.toLowerCase().includes(searchLower)) ||
-      (log.session_id && log.session_id.toLowerCase().includes(searchLower)) ||
-      (log.action && log.action.toLowerCase().includes(searchLower))
-    );
-  });
 
   return (
     <div className="audit-container">
       <div className="audit-header">
         <div>
           <h1 className="page-title">Auditoria de Logs</h1>
-          <p className="page-subtitle">Acompanhe as operações, resumos e possíveis falhas na API</p>
+          <p className="page-subtitle">
+            Acompanhe as operações, resumos e possíveis falhas na API
+            {total > 0 && ` · ${total} registro${total !== 1 ? 's' : ''}`}
+          </p>
         </div>
         <button className="btn btn-primary" onClick={fetchLogs} disabled={loading}>
           <RefreshCw size={18} className={loading ? 'spin' : ''} />
@@ -132,12 +153,12 @@ export const Audit = () => {
                 <tr>
                   <td colSpan={7} className="text-center py-8">Carregando logs...</td>
                 </tr>
-              ) : filteredLogs.length === 0 ? (
+              ) : logs.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="text-center py-8">Nenhum log encontrado.</td>
                 </tr>
               ) : (
-                filteredLogs.map(log => (
+                logs.map(log => (
                   <Fragment key={log.id}>
                     <tr className={`audit-row ${expandedId === log.id ? 'expanded' : ''}`} onClick={() => toggleExpand(log.id)}>
                       <td>{formatDate(log.created_at)}</td>
@@ -197,6 +218,24 @@ export const Audit = () => {
             </tbody>
           </table>
         </div>
+
+        {pages > 1 && (
+          <div className="pagination audit-pagination">
+            <button className="page-btn" onClick={() => goToPage(1)} disabled={page === 1 || loading} title="Primeira página">
+              «
+            </button>
+            <button className="page-btn" onClick={() => goToPage(page - 1)} disabled={page === 1 || loading} title="Página anterior">
+              <ChevronLeft size={16} />
+            </button>
+            <span className="page-info">Página {page} de {pages}</span>
+            <button className="page-btn" onClick={() => goToPage(page + 1)} disabled={page === pages || loading} title="Próxima página">
+              <ChevronRight size={16} />
+            </button>
+            <button className="page-btn" onClick={() => goToPage(pages)} disabled={page === pages || loading} title="Última página">
+              »
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
