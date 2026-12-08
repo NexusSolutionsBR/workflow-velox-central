@@ -259,7 +259,7 @@ export const ReportLineEditor = ({ value, onChange }: Props) => {
       <div className="rle-toolbar">
         <div className="rle-toolbar-left">
           <span className="rle-count">
-            {structuredCount} movimentação{structuredCount !== 1 ? 'ões' : ''}
+            {structuredCount} {structuredCount === 1 ? 'movimentação' : 'movimentações'}
           </span>
         </div>
         <div className="rle-toolbar-right">

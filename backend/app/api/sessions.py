@@ -4,11 +4,15 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from html import escape
 import re
+import unicodedata
 from fastapi import APIRouter, HTTPException, Depends, Query
-from fastapi.responses import PlainTextResponse, JSONResponse, HTMLResponse
+from fastapi.responses import PlainTextResponse, JSONResponse, HTMLResponse, Response
+from fastapi.concurrency import run_in_threadpool
+from pathlib import Path
+from urllib.parse import quote
 from pydantic import BaseModel
 from typing import Any, Optional
-from sqlmodel import select, Session, col
+from sqlmodel import select, Session, col, and_, or_
 import redis as redis_lib
 from app.core.config import settings
 from app.core.database import get_session
@@ -16,7 +20,7 @@ from app.core.security import DbSessionDep, CurrentUserDep, AdminUserDep
 from app.models.domain import SessionRecord, Summary, ScheduledSync, User
 from app.services.tasks import process_session, summarize_session, sync_session_images
 from app.services.velox import fetch_session_messages
-from app.services.center_service import get_existing_occurrences
+from app.services.center_service import get_existing_occurrences, fetch_ficha_data as _fetch_center_data, IBGE_UF as _IBGE_UF
 
 router = APIRouter()
 
@@ -27,55 +31,14 @@ def _sanitize_filename(name: str) -> str:
     return re.sub(r'[^\w\-]', '_', name)
 
 
-def _fetch_center_data(ficha: str) -> tuple[dict, str | None]:
-    """Busca dados da ficha na API Center. Retorna (dados, mensagem_erro)."""
-    identificador = getattr(settings, "CENTER_IDENTIFICADOR_FICHA", "")
-    consulta_url = getattr(settings, "CENTER_CONSULTA_URL", "")
-    if not identificador:
-        return {}, "CENTER_IDENTIFICADOR_FICHA não configurado"
-    if not consulta_url:
-        return {}, "CENTER_CONSULTA_URL não configurado"
-    try:
-        import httpx
-        with httpx.Client(timeout=10.0) as client:
-            res = client.get(
-                consulta_url,
-                params={
-                    "acao": "resultado",
-                    "identificador": identificador,
-                    "fichaparametro": ficha,
-                },
-            )
-            res.raise_for_status()
-            import json as _json
-        data = res.json()
-        # Algumas APIs retornam JSON duplamente codificado (string contendo JSON)
-        if isinstance(data, str):
-            data = _json.loads(data)
-        if isinstance(data, list) and data:
-            return data[0], None
-        if isinstance(data, dict):
-            return data, None
-        return {}, f"Resposta inesperada do Center: {type(data).__name__}"
-    except Exception as exc:
-        return {}, f"Erro ao consultar Center: {exc}"
-
-
 def _fill_template(template: str, data: dict) -> str:
     """Substitui {{campo}} pelos valores do dict, escapando HTML. Placeholders sem correspondência viram '—'."""
     for key, value in data.items():
-        safe = escape(str(value)) if value is not None else '—'
+        # Campos vazios do Center aparecem como "—" no relatório
+        safe = escape(str(value)) if value is not None and str(value).strip() else '—'
         template = template.replace('{{' + key + '}}', safe)
     return re.sub(r'\{\{[^}]+\}\}', '—', template)
 
-
-_IBGE_UF = {
-    11:"RO",12:"AC",13:"AM",14:"RR",15:"PA",16:"AP",17:"TO",
-    21:"MA",22:"PI",23:"CE",24:"RN",25:"PB",26:"PE",27:"AL",28:"SE",29:"BA",
-    31:"MG",32:"ES",33:"RJ",35:"SP",
-    41:"PR",42:"SC",43:"RS",
-    50:"MS",51:"MT",52:"GO",53:"DF",
-}
 
 def _fmt_date(value: str) -> str:
     if not value:
@@ -95,11 +58,24 @@ def _fmt_currency(value) -> str:
     except Exception:
         return str(value)
 
+def _short_name(full_name) -> str:
+    """Nome + último sobrenome (ex: "ELLEN JAMILLY MONTEIRO SANTOS" → "ELLEN SANTOS")."""
+    parts = str(full_name or "").split()
+    if len(parts) <= 2:
+        return " ".join(parts)
+    return f"{parts[0]} {parts[-1]}"
+
+
 def _format_center_data(data: dict) -> dict:
-    """Formata campos do Center para exibição: datas, moedas, booleanos e UF."""
+    """Formata campos do Center para exibição: datas, moedas, booleanos, UF e nomes curtos."""
     if not data:
         return data
     d = dict(data)
+
+    # Operador e supervisor no relatório: só nome + um sobrenome
+    for f in ("usuario_lancamento", "supervisor"):
+        if d.get(f):
+            d[f] = _short_name(d[f])
 
     for f in ("data_criacao","data_lancamento","data_ocorrencia","data_acionamento",
               "data_autorizacao","data_chegada","data_previsao_chegada","data_encerramento",
@@ -122,6 +98,80 @@ def _format_center_data(data: dict) -> dict:
         d["estado_uf"] = str(codigo_uf) if codigo_uf else "—"
 
     return d
+
+
+def _section_header(num: str, title_html: str) -> str:
+    """Cabeçalho de seção numerada do relatório (selo amarelo + título). title_html já deve vir escapado."""
+    return (
+        f'<div class="section"><span class="section-num">{num}</span>'
+        f'<h2 class="section-title">{title_html}</h2></div>'
+    )
+
+
+# Resumo em 4 blocos (summarizer_agent): os rótulos separam os parágrafos no PDF
+_SUMMARY_BLOCK_LABEL = re.compile(r'\b(ACIONAMENTO|ATUAÇÃO NO LOCAL|RESULTADO|ENCERRAMENTO):\s*')
+
+
+def _summary_line_html(line: str) -> str:
+    """Uma linha do resumo em HTML. Se vier no modelo em blocos, cada bloco vira um
+    parágrafo com o rótulo em negrito; senão, um parágrafo simples."""
+    parts = _SUMMARY_BLOCK_LABEL.split(line)
+    # split com grupo: [antes, rótulo1, texto1, rótulo2, texto2, ...]
+    if len(parts) < 3:
+        return f'<p class="summary-line">{escape(line)}</p>'
+    html_parts = []
+    if parts[0].strip():
+        html_parts.append(f'<p class="summary-line">{escape(parts[0].strip())}</p>')
+    for label, text in zip(parts[1::2], parts[2::2]):
+        html_parts.append(
+            f'<p class="summary-line summary-block"><strong>{escape(label)}:</strong> {escape(text.strip())}</p>'
+        )
+    return "".join(html_parts)
+
+
+def _drive_folder_block(url: str) -> str:
+    safe = escape(url)
+    return (
+        '<div class="drive-row data-row">'
+        '<span class="label">Registros fotogr&aacute;ficos (Drive)</span>'
+        f'<a href="{safe}" target="_blank" rel="noopener noreferrer">{safe}</a>'
+        '</div>'
+    )
+
+
+def _center_notice_block(error: str) -> str:
+    return f'<div class="center-notice">&#9888; Dados do Center n&atilde;o carregados &mdash; {escape(error)}</div>'
+
+
+def _emissao_fields() -> dict:
+    now = datetime.now(ZoneInfo("America/Cuiaba"))
+    return {
+        "data_emissao": now.strftime("%d/%m/%Y %H:%M"),
+        "data_emissao_extenso": now.strftime("%d/%m/%Y às %H:%M"),
+    }
+
+
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+def _render_report_pdf(html_content: str) -> bytes:
+    """Converte o HTML do relatório em PDF no servidor (WeasyPrint).
+
+    Gerar no servidor garante o nome do arquivo (Content-Disposition) — o diálogo
+    de impressão do Windows ("Microsoft Print to PDF") ignora o <title> da página."""
+    from weasyprint import HTML  # import lazy: só carrega pango quando gera PDF
+
+    # Fonte Lato vem do pacote fonts-lato da imagem; evita depender do Google Fonts
+    html_content = re.sub(r'<link[^>]+fonts\.(?:googleapis|gstatic)\.com[^>]*>', '', html_content)
+    html_content = html_content.replace('src="/static/', f'src="{_STATIC_DIR.as_uri()}/')
+    return HTML(string=html_content, base_url=_STATIC_DIR.as_uri() + "/").write_pdf()
+
+
+def _pdf_attachment(pdf: bytes, filename: str) -> Response:
+    # filename* (UTF-8) tem prioridade nos navegadores; filename= é o fallback sem acento
+    ascii_name = unicodedata.normalize("NFKD", filename).encode("ascii", "ignore").decode() or "relatorio.pdf"
+    disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": disposition})
 
 
 _TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "..", "templates", "report.html")
@@ -190,6 +240,67 @@ def list_sessions(
                 "createdAt": r.created_at.isoformat() + "Z" if r.created_at.tzinfo is None else r.created_at.isoformat(),
             }
             for r in records
+        ],
+    }
+
+
+_ACTIVE_STATUSES = ("PENDING", "PROCESSING", "SUMMARIZING", "SYNCING", "INSERTING")
+
+
+@router.get("/tracker")
+def track_sessions(
+    current_user: CurrentUserDep,
+    session: DbSessionDep,
+    ids: Optional[str] = Query(default=None, description="sessionIds separados por vírgula"),
+):
+    """Status resumido de vários processamentos de uma vez (fila do Dashboard).
+
+    Retorna as sessões pedidas em `ids` + todas as sessões ativas do usuário atual
+    (para que processamentos iniciados em outra aba/computador também apareçam)."""
+    requested = [i.strip() for i in (ids or "").split(",") if i.strip()][:50]
+
+    cond = and_(SessionRecord.user_id == current_user.id, col(SessionRecord.status).in_(_ACTIVE_STATUSES))
+    if requested:
+        cond = or_(cond, col(SessionRecord.session_id).in_(requested))
+    records = session.exec(
+        select(SessionRecord).where(cond).order_by(col(SessionRecord.created_at).desc())
+    ).all()
+
+    sids = [r.session_id for r in records]
+    summaries = {
+        s.session_id
+        for s in session.exec(select(Summary).where(col(Summary.session_id).in_(sids))).all()
+    } if sids else set()
+
+    last_logs: list = [None] * len(sids)
+    log_counts: list = [0] * len(sids)
+    if sids:
+        try:
+            pipe = _redis.pipeline()
+            for sid in sids:
+                pipe.lindex(f"pipeline_logs:{sid}", -1)
+                pipe.llen(f"pipeline_logs:{sid}")
+            res = pipe.execute()
+            last_logs = res[0::2]
+            log_counts = res[1::2]
+        except Exception:
+            pass
+
+    return {
+        "items": [
+            {
+                "sessionId": r.session_id,
+                "ficha": r.ficha or "",
+                "status": r.status,
+                "contactName": r.contact_name,
+                "errorMessage": r.error_message,
+                "hasSummary": r.session_id in summaries,
+                "lastLog": last_logs[i],
+                "logCount": log_counts[i] or 0,
+                "mine": r.user_id == current_user.id,
+                "createdAt": r.created_at.isoformat() + "Z" if r.created_at.tzinfo is None else r.created_at.isoformat(),
+            }
+            for i, r in enumerate(records)
         ],
     }
 
@@ -510,6 +621,7 @@ def report_html(
     current_user: CurrentUserDep,
     session: DbSessionDep,
     public_only: bool = Query(default=False),
+    download: bool = Query(default=False, description="true = baixa o PDF gerado no servidor"),
 ):
     session_rec = session.exec(select(SessionRecord).where(SessionRecord.session_id == session_id)).first()
     if not session_rec:
@@ -532,47 +644,38 @@ def report_html(
 
     raw_content = _redis.get(f"raw_content:{session_id}")
     ficha = session_rec.ficha or session_id
-    now_str = datetime.now(ZoneInfo("America/Cuiaba")).strftime("%d/%m/%Y %H:%M")
 
     # Dados estruturados do Center (enriquece o relatório)
     raw_center, center_error = _fetch_center_data(ficha)
     center_data = _format_center_data(raw_center)
     center_data.setdefault("numero_ficha", ficha)
-    center_data.setdefault("data_emissao", now_str)
+    for _k, _v in _emissao_fields().items():
+        center_data.setdefault(_k, _v)
 
-    center_notice_html = ""
-    if center_error:
-        center_notice_html = (
-            '<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:4px;'
-            'padding:10px 16px;margin-bottom:24px;font-size:13px;color:#856404;">'
-            f'&#9888; Dados do Center n&atilde;o carregados &mdash; {escape(center_error)}'
-            '</div>'
-        )
+    center_notice_html = _center_notice_block(center_error) if center_error else ""
 
     # Seção de análise IA (HTML puro, inserido sem escaping)
     ai_summary_html = ""
     if summary_text:
-        lines_html = "".join(
-            f'<p class="summary-line">{escape(ln.strip())}</p>'
-            for ln in summary_text.strip().split("\n") if ln.strip()
-        )
+        summary_lines = [ln.strip() for ln in summary_text.strip().split("\n") if ln.strip()]
+        # Resumo único: exibe só o texto, sem número, data, hora e tipo
+        if len(summary_lines) == 1:
+            summary_lines[0] = re.sub(
+                r'^\d+\.\s+\d{2}/\d{2}/\d{4},?\s+\d{2}:\d{2}(?::\d{2})?\s*—\s*PÚBLICA\s*—\s*',
+                '', summary_lines[0], count=1,
+            )
+        lines_html = "".join(_summary_line_html(ln) for ln in summary_lines)
         if lines_html:
             ai_summary_html = (
-                '<div class="section-title">An&aacute;lise do Atendimento (IA)</div>'
-                f'<div class="text-box">{lines_html}</div>'
+                _section_header("05", "An&aacute;lise do atendimento (IA)")
+                + f'<div class="text-box">{lines_html}</div>'
             )
 
     # Pasta do Drive
     drive_folder_html = ""
     drive_url = session_rec.drive_folder_url
     if drive_url and "mock" not in drive_url:
-        drive_folder_html = (
-            '<div class="data-row full-width">'
-            '<span class="label">Registros Fotogr&aacute;ficos (Drive)</span>'
-            f'<span class="value"><a href="{escape(drive_url)}" target="_blank" '
-            f'style="color:#3b82f6;text-decoration:underline;">{escape(drive_url)}</a></span>'
-            '</div>'
-        )
+        drive_folder_html = _drive_folder_block(drive_url)
 
     # Inserir seções raw e preencher campos de dados
     html_content = _REPORT_TEMPLATE.replace("__CENTER_NOTICE__", center_notice_html)
@@ -580,7 +683,13 @@ def report_html(
     html_content = html_content.replace("__AI_SUMMARY__", ai_summary_html)
     html_content = html_content.replace("__TIMELINE__", "")
     html_content = _fill_template(html_content, center_data)
+    # O <title> vira o nome sugerido ao "Salvar como PDF" — já sai com o número da ficha
+    pdf_title = f"{ficha} - Público" if public_only else ficha
+    html_content = html_content.replace("__PDF_TITLE__", escape(pdf_title))
 
+    if download:
+        filename = f"{_sanitize_filename(ficha)}{' - Público' if public_only else ''}.pdf"
+        return _pdf_attachment(_render_report_pdf(html_content), filename)
     return HTMLResponse(content=html_content)
 
 
@@ -590,24 +699,18 @@ async def report_by_ficha(
     current_user: CurrentUserDep,
     ficha: str = Query(..., description="Número da ficha"),
     drive_folder_url: Optional[str] = Query(default=None, description="URL da pasta no Google Drive"),
+    download: bool = Query(default=False, description="true = baixa o PDF gerado no servidor"),
 ):
     """Gera relatório HTML a partir apenas do número da ficha (sem sessão Helena)."""
-    now_str = datetime.now(ZoneInfo("America/Cuiaba")).strftime("%d/%m/%Y %H:%M")
 
     # 1. Dados cadastrais do Center
     raw_center, center_error = _fetch_center_data(ficha)
     center_data = _format_center_data(raw_center)
     center_data.setdefault("numero_ficha", ficha)
-    center_data.setdefault("data_emissao", now_str)
+    for _k, _v in _emissao_fields().items():
+        center_data.setdefault(_k, _v)
 
-    center_notice_html = ""
-    if center_error:
-        center_notice_html = (
-            '<div style="background:#fff3cd;border:1px solid #ffc107;border-radius:4px;'
-            'padding:10px 16px;margin-bottom:24px;font-size:13px;color:#856404;">'
-            f'&#9888; Dados do Center n&atilde;o carregados &mdash; {escape(center_error)}'
-            '</div>'
-        )
+    center_notice_html = _center_notice_block(center_error) if center_error else ""
 
     # 2. Ocorrências do Center
     occurrences_html = ""
@@ -616,8 +719,12 @@ async def report_by_ficha(
         if occurrences:
             rows_html = ""
             for occ in occurrences:
-                datahora = occ.get("datahora") or occ.get("data_hora") or occ.get("data") or "—"
                 tipo = occ.get("tipo") or "—"
+                # Relatório do cliente: exibir somente ocorrências PÚBLICAS.
+                # Ocorrências INTERNAS (uso administrativo) não devem vazar para o cliente.
+                if tipo.upper() != "PÚBLICA":
+                    continue
+                datahora = occ.get("datahora") or occ.get("data_hora") or occ.get("data") or "—"
                 descricao = occ.get("descricao") or occ.get("ocorrencia") or "—"
                 usuario = occ.get("usuario") or occ.get("nome_usuario") or ""
 
@@ -628,41 +735,32 @@ async def report_by_ficha(
                 except Exception:
                     pass
 
-                badge_color = "#3b82f6" if tipo.upper() == "PÚBLICA" else "#8b5cf6"
-                usuario_html = f' <span style="color:#9ca3af;font-size:11px;">({escape(str(usuario))})</span>' if usuario else ""
+                usuario_html = f' <span class="occ-user">({escape(str(usuario))})</span>' if usuario else ""
 
                 rows_html += (
-                    '<div style="display:flex;gap:12px;margin-bottom:10px;padding:8px 0;'
-                    'border-bottom:1px solid #f3f4f6;">'
-                    f'<div style="min-width:120px;font-size:12px;color:#6b7280;font-weight:600;">{escape(str(datahora))}'
-                    f'{usuario_html}</div>'
-                    f'<div style="flex:1;">'
-                    f'<span style="display:inline-block;font-size:10px;padding:2px 8px;border-radius:9999px;'
-                    f'background:{badge_color}20;color:{badge_color};font-weight:600;margin-right:8px;">{escape(str(tipo))}</span>'
-                    f'<span style="font-size:13px;color:#374151;">{escape(str(descricao))}</span>'
-                    f'</div></div>'
+                    '<div class="occ-row">'
+                    f'<div class="occ-date">{escape(str(datahora))}{usuario_html}</div>'
+                    '<div style="flex:1;">'
+                    f'<span class="occ-badge">{escape(str(tipo))}</span>'
+                    f'<span>{escape(str(descricao))}</span>'
+                    '</div></div>'
                 )
 
-            occurrences_html = (
-                '<div class="section-title">Ocorr&ecirc;ncias Registradas no Center</div>'
-                f'<div class="text-box">{rows_html}</div>'
-            )
+            if rows_html:
+                occurrences_html = (
+                    _section_header("05", "Ocorr&ecirc;ncias registradas no Center")
+                    + f'<div class="text-box">{rows_html}</div>'
+                )
     except Exception as exc:
         occurrences_html = (
-            '<div class="section-title">Ocorr&ecirc;ncias Registradas no Center</div>'
-            f'<div class="text-box" style="color:#856404;">&#9888; Erro ao buscar ocorr&ecirc;ncias: {escape(str(exc))}</div>'
+            _section_header("05", "Ocorr&ecirc;ncias registradas no Center")
+            + f'<div class="text-box" style="color:#856404;">&#9888; Erro ao buscar ocorr&ecirc;ncias: {escape(str(exc))}</div>'
         )
 
     # 3. Link do Google Drive
     drive_folder_html = ""
     if drive_folder_url:
-        drive_folder_html = (
-            '<div class="data-row full-width">'
-            '<span class="label">Registros Fotogr&aacute;ficos (Drive)</span>'
-            f'<span class="value"><a href="{escape(drive_folder_url)}" target="_blank" '
-            f'style="color:#3b82f6;text-decoration:underline;">{escape(drive_folder_url)}</a></span>'
-            '</div>'
-        )
+        drive_folder_html = _drive_folder_block(drive_folder_url)
 
     # 4. Montar HTML usando o template existente
     html_content = _REPORT_TEMPLATE.replace("__CENTER_NOTICE__", center_notice_html)
@@ -670,7 +768,11 @@ async def report_by_ficha(
     html_content = html_content.replace("__AI_SUMMARY__", occurrences_html)
     html_content = html_content.replace("__TIMELINE__", "")
     html_content = _fill_template(html_content, center_data)
+    html_content = html_content.replace("__PDF_TITLE__", escape(ficha))
 
+    if download:
+        pdf = await run_in_threadpool(_render_report_pdf, html_content)
+        return _pdf_attachment(pdf, f"{_sanitize_filename(ficha)}.pdf")
     return HTMLResponse(content=html_content)
 
 

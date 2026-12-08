@@ -3,86 +3,162 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Relat&oacute;rio de Atendimento &mdash; Ficha {{numero_ficha}}</title>
+    <title>__PDF_TITLE__</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&display=swap" rel="stylesheet">
     <style>
+        :root {
+            --amarelo: #ffd400;
+            --amarelo-escuro: #f2b705;
+            --amarelo-claro: #fff6cc;
+            --preto: #161616;
+            --texto: #1f1f1f;
+            --rotulo: #5f5f5f;
+            --cinza-bloco: #f3f3f3;
+            --linha: #e6e6e6;
+            --link: #7a5600;
+        }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: Arial, Helvetica, sans-serif; background-color: #f3f4f6; color: #374151; line-height: 1.5; padding: 30px 15px; }
-        .no-print { max-width: 850px; margin: 0 auto 16px auto; display: flex; justify-content: flex-end; }
-        .btn-print { background: #1a1a2e; color: #fff; border: none; padding: 10px 24px; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 600; }
-        .btn-print:hover { background: #2d2d4e; }
-        .document-container { max-width: 850px; margin: 0 auto; background-color: #ffffff; padding: 50px; border: 1px solid #e5e7eb; border-top: 5px solid #d32f2f; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }
-        .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #f3f4f6; padding-bottom: 25px; margin-bottom: 30px; }
-        .logo-text { font-size: 36px; font-weight: 900; letter-spacing: -1px; line-height: 1; }
-        .logo-text .vel { color: #111827; }
-        .logo-text .o { color: #f39c12; }
-        .logo-text .x { color: #111827; }
-        .logo-subtext { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #6b7280; margin-top: 5px; }
+        html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        body { font-family: 'Lato', Arial, Helvetica, sans-serif; background: #e9e9e9; color: var(--texto); line-height: 1.4; padding: 30px 15px; }
+
+        .no-print { max-width: 820px; margin: 0 auto 16px auto; display: flex; justify-content: flex-end; gap: 10px; }
+        .btn-print { background: var(--preto); color: #fff; border: none; padding: 10px 24px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 700; }
+        .btn-print:hover { background: #333; }
+        .btn-print.secundario { background: #fff; color: var(--preto); border: 1px solid #cfcfcf; }
+        .btn-print.secundario:hover { background: #f3f3f3; }
+
+        .page { max-width: 820px; margin: 0 auto; background: #fff; border-top: 6px solid var(--amarelo); padding: 24px 46px 22px; box-shadow: 0 4px 14px rgba(0,0,0,0.08); }
+
+        /* Cabeçalho */
+        .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 12px; }
+        .logo-box { display: inline-flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+        .logo-box img { height: 64px; width: auto; display: block; }
+        .logo-sub { font-size: 11px; font-weight: 900; letter-spacing: 0.4px; color: var(--preto); margin-top: 2px; margin-right: 2px; }
         .header-info { text-align: right; }
-        .header-title { font-size: 22px; font-weight: bold; color: #111827; margin-bottom: 10px; }
-        .header-meta { font-size: 13px; color: #4b5563; }
-        .header-meta strong { color: #111827; }
-        .section-title { font-size: 13px; text-transform: uppercase; font-weight: bold; color: #111827; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; margin-top: 35px; margin-bottom: 20px; letter-spacing: 0.5px; }
-        .data-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 40px; row-gap: 15px; }
-        .data-row { display: flex; flex-direction: column; }
-        .data-row.full-width { grid-column: 1 / -1; }
-        .label { font-size: 11px; color: #6b7280; font-weight: bold; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.3px; }
-        .value { font-size: 14px; color: #111827; }
-        .highlight { font-weight: bold; }
-        .text-box { background-color: #f9fafb; border: 1px solid #e5e7eb; padding: 15px; border-radius: 4px; font-size: 13px; color: #374151; margin-top: 5px; }
-        .summary-line { margin-bottom: 6px; font-size: 13px; color: #374151; }
-        .timeline-container { border-left: 2px dotted #d1d5db; margin-left: 8px; padding-left: 16px; }
-        .timeline-item { font-size: 10pt; margin-bottom: 5px; color: #374151; font-family: 'Courier New', monospace; word-break: break-word; }
-        .report-footer { margin-top: 40px; padding-top: 15px; border-top: 1px solid #e5e7eb; font-size: 11px; color: #9ca3af; text-align: center; }
+        .header-title { font-size: 26px; font-weight: 900; color: var(--preto); line-height: 1.1; margin-bottom: 8px; letter-spacing: -0.2px; white-space: nowrap; }
+        .header-meta { font-size: 13px; font-weight: 700; color: var(--preto); white-space: nowrap; }
+        .header-meta .sep { margin: 0 8px; }
+        .header-emitido { font-size: 12px; color: var(--rotulo); margin-top: 4px; }
+
+        /* Tarja cliente / ocorrência */
+        .banner { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; background: var(--preto); color: #fff; border-left: 7px solid var(--amarelo); border-radius: 6px; padding: 10px 18px 11px 16px; margin-bottom: 10px; }
+        .banner-label { font-size: 10px; font-weight: 900; color: var(--amarelo); text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 3px; }
+        .banner-value { font-size: 19px; font-weight: 900; text-transform: uppercase; line-height: 1.15; }
+        .banner-right { text-align: right; }
+        .banner-right .banner-value { font-size: 15px; }
+
+        /* Seções numeradas */
+        .section { display: flex; align-items: center; gap: 14px; margin: 12px 0 7px; padding-bottom: 3px; border-bottom: 1px solid var(--linha); page-break-after: avoid; break-after: avoid; }
+        .section-num { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 24px; padding: 0 6px; background: var(--amarelo); color: var(--preto); font-size: 12px; font-weight: 900; border-radius: 3px; }
+        .section-title { font-size: 15px; font-weight: 700; color: var(--preto); }
+
+        .data-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; row-gap: 5px; }
+        .data-row { display: flex; flex-direction: column; min-width: 0; }
+        .data-row.full-width { grid-column: span 2; }
+        .label { font-size: 9.5px; font-weight: 900; color: var(--rotulo); text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 1px; }
+        .value { font-size: 13.5px; line-height: 1.3; color: var(--texto); word-break: break-word; }
+        .highlight { font-weight: 700; }
+
+        /* Blocos (cronograma / resultado) */
+        .tiles { display: grid; gap: 10px; margin-top: 9px; }
+        .tiles-4 { grid-template-columns: repeat(4, 1fr); }
+        .tiles-2 { grid-template-columns: repeat(2, 1fr); }
+        .tile { background: var(--cinza-bloco); border-radius: 5px; padding: 7px 12px; break-inside: avoid; }
+        .tile .value { font-weight: 900; font-size: 13.5px; }
+        .tile.destaque { background: var(--amarelo-claro); }
+        .tile.destaque .value { font-size: 17px; }
+        .tiles-2 .tile { padding: 8px 14px; }
+        .tiles-2 .tile .value { font-size: 17px; }
+
+        .drive-row { margin-top: 8px; }
+        .drive-row a { color: var(--link); font-weight: 700; font-size: 12px; text-decoration: none; word-break: break-all; }
+
+        /* Análise IA / ocorrências */
+        .text-box { background: #f7f7f7; border: 1px solid #ececec; border-left: 4px solid var(--amarelo); border-radius: 5px; padding: 11px 18px; font-size: 12.5px; line-height: 1.5; color: var(--texto); }
+        .summary-line { margin-bottom: 6px; }
+        .summary-block { margin-bottom: 6px; }
+        .summary-block strong { font-weight: 900; color: var(--preto); }
+        .summary-line:last-child { margin-bottom: 0; }
+        .occ-row { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid #ececec; }
+        .occ-row:last-child { border-bottom: none; }
+        .occ-date { min-width: 120px; font-size: 12px; color: var(--rotulo); font-weight: 700; }
+        .occ-user { color: #9a9a9a; font-size: 11px; font-weight: 400; }
+        .occ-badge { display: inline-block; font-size: 10px; padding: 2px 8px; border-radius: 9999px; background: var(--amarelo); color: var(--preto); font-weight: 900; margin-right: 8px; }
+
+        .center-notice { background: #fff3cd; border: 1px solid #ffc107; border-radius: 5px; padding: 10px 16px; margin-bottom: 18px; font-size: 13px; color: #856404; }
+
+        /* Rodapé */
+        .report-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; padding-top: 10px; border-top: 1px solid var(--linha); font-size: 10.5px; color: var(--rotulo); }
+        .page-num { font-weight: 900; color: var(--preto); }
+
+        @page {
+            size: A4 portrait;
+            margin: 10mm 0 13mm 0;
+            @bottom-left { content: "Documento gerado automaticamente pelo sistema Velox \2014  {{data_emissao}}"; font-family: 'Lato', Arial, sans-serif; font-size: 8pt; color: #5f5f5f; padding-left: 12mm; vertical-align: top; padding-top: 3mm; }
+            @bottom-right { content: counter(page, decimal-leading-zero) " / " counter(pages, decimal-leading-zero); font-family: 'Lato', Arial, sans-serif; font-size: 8pt; font-weight: 900; color: #161616; padding-right: 12mm; vertical-align: top; padding-top: 3mm; }
+        }
+        @page :first { margin-top: 0; }
+
         @media print {
             body { background: #fff; padding: 0; }
             .no-print { display: none !important; }
-            .document-container { box-shadow: none; border: none; border-top: 5px solid #d32f2f; padding: 20px; max-width: none; }
-            @page { size: A4 portrait; margin: 15mm 12mm; }
-            .section-title, .header { page-break-after: avoid; }
-            .timeline-item { page-break-inside: avoid; }
+            .page { max-width: none; box-shadow: none; padding: 16px 12mm 0; }
+            .report-footer { display: none; }
+            .header, .banner { break-inside: avoid; }
         }
-        @media (max-width: 600px) {
-            .document-container { padding: 25px; }
-            .header { flex-direction: column; gap: 20px; }
+        @media (max-width: 640px) {
+            .page { padding: 22px 18px; }
+            .header { flex-direction: column; }
             .header-info { text-align: left; }
-            .data-grid { grid-template-columns: 1fr; }
+            .banner { flex-direction: column; align-items: flex-start; }
+            .banner-right { text-align: left; }
+            .data-grid, .tiles-2 { grid-template-columns: 1fr; }
+            .tiles-4 { grid-template-columns: 1fr 1fr; }
         }
     </style>
 </head>
 <body>
     <div class="no-print">
-        <button class="btn-print" onclick="window.print()">&#128438;&nbsp; Imprimir / Salvar PDF</button>
+        <button class="btn-print secundario" onclick="window.print()">&#128438;&nbsp; Imprimir</button>
+        <button class="btn-print" onclick="baixarPdf()">&#11015;&nbsp; Baixar PDF</button>
     </div>
 
-    <div class="document-container">
+    <div class="page">
 
         <!-- CABEÇALHO -->
         <div class="header">
             <div class="logo-box">
-                <img src="/static/logo-velox.png" alt="Velox" style="height: 55px; width: auto; display: block;" />
+                <img src="/static/logo-velox.png" alt="Velox" />
+                <span class="logo-sub">SOLU&Ccedil;&Otilde;ES T&Eacute;CNICAS</span>
             </div>
             <div class="header-info">
-                <div class="header-title">Relat&oacute;rio de Atendimento</div>
+                <div class="header-title">RELAT&Oacute;RIO DE ATENDIMENTO</div>
                 <div class="header-meta">
-                    <div>Ficha N&ordm;: <strong>{{numero_ficha}}</strong></div>
-                    <div>Protocolo: <strong>{{codigo_solicitacao_atendimento}}</strong></div>
-                    <div style="margin-top:5px;color:#9ca3af;">Emitido em: {{data_emissao}}</div>
+                    Ficha n&ordm; {{numero_ficha}}<span class="sep">|</span>Protocolo {{codigo_solicitacao_atendimento}}
                 </div>
+                <div class="header-emitido">Emitido em {{data_emissao_extenso}}</div>
             </div>
         </div>
 
         __CENTER_NOTICE__
 
-        <!-- DADOS GERAIS -->
+        <!-- CLIENTE / OCORRÊNCIA -->
+        <div class="banner">
+            <div>
+                <div class="banner-label">Cliente &nbsp;/&nbsp; {{codigo_cliente}}</div>
+                <div class="banner-value">{{cliente}}</div>
+            </div>
+            <div class="banner-right">
+                <div class="banner-label">Ocorr&ecirc;ncia</div>
+                <div class="banner-value">{{tipo_ficha}}</div>
+            </div>
+        </div>
+
+        <!-- 01 DADOS DO ATENDIMENTO -->
+        <div class="section"><span class="section-num">01</span><h2 class="section-title">Dados do atendimento</h2></div>
         <div class="data-grid">
-            <div class="data-row full-width">
-                <span class="label">Cliente</span>
-                <span class="value highlight">{{codigo_cliente}} &mdash; {{cliente}}</span>
-            </div>
-            <div class="data-row">
-                <span class="label">Tipo de Ocorr&ecirc;ncia</span>
-                <span class="value highlight">{{tipo_ficha}}</span>
-            </div>
             <div class="data-row">
                 <span class="label">Servi&ccedil;o</span>
                 <span class="value">{{servico_ficha}}</span>
@@ -92,10 +168,6 @@
                 <span class="value">{{numero_contrato}}</span>
             </div>
             <div class="data-row">
-                <span class="label">Data / Hora Lan&ccedil;amento</span>
-                <span class="value">{{data_lancamento}}</span>
-            </div>
-            <div class="data-row">
                 <span class="label">Operador Velox</span>
                 <span class="value">{{usuario_lancamento}}</span>
             </div>
@@ -103,10 +175,14 @@
                 <span class="label">Supervisor</span>
                 <span class="value">{{supervisor}}</span>
             </div>
+            <div class="data-row">
+                <span class="label">Data / Hora lan&ccedil;amento</span>
+                <span class="value">{{data_lancamento}}</span>
+            </div>
         </div>
 
-        <!-- VEÍCULO E PRESTADOR -->
-        <div class="section-title">Ve&iacute;culo e Prestador</div>
+        <!-- 02 VEÍCULO E PRESTADOR -->
+        <div class="section"><span class="section-num">02</span><h2 class="section-title">Ve&iacute;culo</h2></div>
         <div class="data-grid">
             <div class="data-row">
                 <span class="label">Placa</span>
@@ -116,79 +192,81 @@
                 <span class="label">Modelo / Marca</span>
                 <span class="value">{{modelo_veiculo}}</span>
             </div>
-            <div class="data-row full-width">
-                <span class="label">Prestador Designado</span>
-                <span class="value highlight">{{prestador}}</span>
-            </div>
             <div class="data-row">
-                <span class="label">Valor do Ve&iacute;culo</span>
+                <span class="label">Valor do ve&iacute;culo</span>
                 <span class="value">R$ {{valor_veiculo}}</span>
             </div>
             <div class="data-row">
-                <span class="label">Valor de Carga</span>
+                <span class="label">Valor de carga</span>
                 <span class="value">R$ {{valor_carga}}</span>
             </div>
         </div>
 
-        <!-- LOCALIZAÇÃO E CRONOGRAMA -->
-        <div class="section-title">Localiza&ccedil;&atilde;o e Cronograma</div>
+        <!-- 03 LOCALIZAÇÃO E CRONOGRAMA -->
+        <div class="section"><span class="section-num">03</span><h2 class="section-title">Localiza&ccedil;&atilde;o e cronograma</h2></div>
         <div class="data-grid">
             <div class="data-row">
                 <span class="label">Cidade / UF</span>
                 <span class="value">{{cidade_ocorrencia}} &mdash; {{estado_uf}} ({{pais}})</span>
             </div>
-            <div class="data-row full-width">
+            <div class="data-row">
                 <span class="label">Endere&ccedil;o</span>
                 <span class="value">{{endereco_ocorrencia}}</span>
             </div>
-            <div class="data-row">
+            <div class="data-row full-width">
                 <span class="label">Coordenadas</span>
                 <span class="value">{{coordenadas_ocorrencia}}</span>
             </div>
-            <div class="data-row">
-                <span class="label">Acionamento</span>
-                <span class="value">{{data_acionamento}}</span>
+        </div>
+        <div class="tiles tiles-4">
+            <div class="tile">
+                <div class="label">Acionamento</div>
+                <div class="value">{{data_acionamento}}</div>
             </div>
-            <div class="data-row">
-                <span class="label">Chegada ao Local</span>
-                <span class="value">{{data_chegada}}</span>
+            <div class="tile">
+                <div class="label">Chegada ao local</div>
+                <div class="value">{{data_chegada}}</div>
             </div>
-            <div class="data-row">
-                <span class="label">Encerramento</span>
-                <span class="value highlight">{{data_encerramento}}</span>
+            <div class="tile">
+                <div class="label">Encerramento</div>
+                <div class="value">{{data_encerramento}}</div>
             </div>
-            <div class="data-row">
-                <span class="label">Tempo de Efici&ecirc;ncia</span>
-                <span class="value">{{tempo_eficiencia_minutos}} minutos</span>
+            <div class="tile destaque">
+                <div class="label">Tempo de efici&ecirc;ncia</div>
+                <div class="value">{{tempo_eficiencia_minutos}} minutos</div>
             </div>
         </div>
 
-        <!-- RESULTADO DA OPERAÇÃO -->
-        <div class="section-title">Resultado da Opera&ccedil;&atilde;o</div>
-        <div class="data-grid">
-            <div class="data-row">
-                <span class="label">Ve&iacute;culo Localizado</span>
-                <span class="value">{{veiculo_localizado}}</span>
+        <!-- 04 RESULTADO DA OPERAÇÃO -->
+        <div class="section"><span class="section-num">04</span><h2 class="section-title">Resultado da opera&ccedil;&atilde;o</h2></div>
+        <div class="tiles tiles-2" style="margin-top:0;">
+            <div class="tile">
+                <div class="label">Ve&iacute;culo localizado</div>
+                <div class="value">{{veiculo_localizado}}</div>
             </div>
-            <div class="data-row">
-                <span class="label">Ve&iacute;culo Recuperado</span>
-                <span class="value">{{veiculo_recuperado}}</span>
+            <div class="tile">
+                <div class="label">Ve&iacute;culo recuperado</div>
+                <div class="value">{{veiculo_recuperado}}</div>
             </div>
-            <div class="data-row">
-                <span class="label">Valor Total de Recupera&ccedil;&atilde;o</span>
-                <span class="value highlight">R$ {{valor_total_recuperacao}}</span>
-            </div>
-            __DRIVE_FOLDER__
         </div>
+        __DRIVE_FOLDER__
 
-        <!-- ANÁLISE IA + TIMELINE (dinâmicos) -->
+        <!-- 05 ANÁLISE IA / OCORRÊNCIAS (dinâmicos) -->
         __AI_SUMMARY__
         __TIMELINE__
 
         <div class="report-footer">
-            Documento gerado automaticamente pelo sistema Velox &mdash; {{data_emissao}}
+            <span>Documento gerado automaticamente pelo sistema Velox &mdash; {{data_emissao}}</span>
+            <span class="page-num">01 / 01</span>
         </div>
     </div>
-    <script>window.onload = function() { window.print(); };</script>
+    <script>
+        // PDF gerado no servidor: o arquivo já vem nomeado com o número da ficha
+        function baixarPdf() {
+            var u = new URL(window.location.href);
+            u.searchParams.set('download', 'true');
+            window.location.href = u.toString();
+        }
+    </script>
 </body>
 </html>

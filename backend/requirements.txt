@@ -1,6 +1,8 @@
 fastapi[standard]>=0.111.0
 uvicorn>=0.30.0
 sqlmodel>=0.0.22
+# SQLAlchemy 2.1 passa a usar psycopg 3 em URLs "postgresql://"; o projeto usa psycopg2
+sqlalchemy<2.1
 httpx>=0.27.0
 celery>=5.4.0
 redis>=5.0.8
@@ -12,6 +14,9 @@ bcrypt>=4.0.0
 python-dotenv>=1.0.1
 python-multipart>=0.0.9
 psycopg2-binary>=2.9.9
+
+# PDF do relatório gerado no servidor (download já com o número da ficha)
+weasyprint>=62.0
 
 # AI / Agents
 agno>=1.0.0

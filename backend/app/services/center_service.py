@@ -4,6 +4,65 @@ import httpx
 from datetime import datetime
 from app.core.config import settings
 
+IBGE_UF = {
+    11:"RO",12:"AC",13:"AM",14:"RR",15:"PA",16:"AP",17:"TO",
+    21:"MA",22:"PI",23:"CE",24:"RN",25:"PB",26:"PE",27:"AL",28:"SE",29:"BA",
+    31:"MG",32:"ES",33:"RJ",35:"SP",
+    41:"PR",42:"SC",43:"RS",
+    50:"MS",51:"MT",52:"GO",53:"DF",
+}
+
+
+def fetch_ficha_data(ficha: str) -> tuple[dict, str | None]:
+    """Busca os dados cadastrais da ficha na API Center. Retorna (dados, mensagem_erro)."""
+    identificador = getattr(settings, "CENTER_IDENTIFICADOR_FICHA", "")
+    consulta_url = getattr(settings, "CENTER_CONSULTA_URL", "")
+    if not identificador:
+        return {}, "CENTER_IDENTIFICADOR_FICHA não configurado"
+    if not consulta_url:
+        return {}, "CENTER_CONSULTA_URL não configurado"
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            res = client.get(
+                consulta_url,
+                params={
+                    "acao": "resultado",
+                    "identificador": identificador,
+                    "fichaparametro": ficha,
+                },
+            )
+            res.raise_for_status()
+        data = res.json()
+        # Algumas APIs retornam JSON duplamente codificado (string contendo JSON)
+        if isinstance(data, str):
+            data = json.loads(data)
+        if isinstance(data, list) and data:
+            return data[0], None
+        if isinstance(data, dict):
+            return data, None
+        return {}, f"Resposta inesperada do Center: {type(data).__name__}"
+    except Exception as exc:
+        return {}, f"Erro ao consultar Center: {exc}"
+
+
+def ficha_context_for_ai(ficha: str) -> tuple[dict, str | None]:
+    """Campos do cabeçalho da ficha usados pelo agente de resumo (bloco DADOS DO ATENDIMENTO)."""
+    data, error = fetch_ficha_data(ficha)
+    uf = data.get("estado_ocorrencia")
+    uf = IBGE_UF.get(uf, str(uf)) if isinstance(uf, int) else (uf or "")
+    cidade = data.get("cidade_ocorrencia") or ""
+    return {
+        "CLIENTE": data.get("cliente") or "",
+        "TIPO DE OCORRÊNCIA": data.get("tipo_ficha") or "",
+        "SERVIÇO": data.get("servico_ficha") or "",
+        "CIDADE/UF": f"{cidade} - {uf}" if cidade and uf else (cidade or uf),
+        "VEÍCULO LOCALIZADO": data.get("veiculo_localizado") or "",
+        "VEÍCULO RECUPERADO": data.get("veiculo_recuperado") or "",
+        # A ficha do Center não tem esse campo: vazio → o agente tenta deduzir pela conversa (ou omite o nome)
+        "OPERADOR SOLICITANTE": data.get("operador_solicitante") or "",
+    }, error
+
+
 # Formato do relatório: "N. DD/MM/YYYY, HH:MM:SS — TIPO — DESCRIÇÃO"
 _LINE_PATTERN = re.compile(
     r'^\d+\.\s+(\d{2}/\d{2}/\d{4}),\s+(\d{2}:\d{2}:\d{2})\s+—\s+(PÚBLICA|INTERNA)\s+—\s+(.+)$',

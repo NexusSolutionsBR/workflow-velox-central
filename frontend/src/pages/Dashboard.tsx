@@ -2,10 +2,11 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../api';
 import {
-  CheckCircle, Circle, Play, Send,
-  Square, FileText, RefreshCw, Loader, Bug, Save, Printer, ArrowLeft, FolderOpen,
+  CheckCircle, Circle, Send,
+  Square, FileText, RefreshCw, Loader, Bug, Save, Printer, ArrowLeft, FolderOpen, Download,
 } from 'lucide-react';
 import { ReportLineEditor } from '../components/ReportLineEditor';
+import { ProcessingQueue } from '../components/ProcessingQueue';
 
 const STEPS = [
   { id: 'PENDING', label: 'Aguardando Início' },
@@ -16,28 +17,35 @@ const STEPS = [
   { id: 'COMPLETED', label: 'Pronto para Revisão' },
 ];
 
+// Inserção no Center escondida do front por enquanto (o backend /center/mgm continua ativo).
+// Para reexibir o botão "Inserir MGM (Center)" e o aviso de duplicidade, volte para true.
+const SHOW_CENTER_INSERT = false;
+
 const ACTIVE_STATUSES = ['PROCESSING', 'SUMMARIZING', 'SYNCING', 'INSERTING'];
 const TERMINAL_STATUSES = ['COMPLETED', 'ERROR', 'CANCELLED'];
 
+// Sem ?sessionId → fila de processamentos (vários em paralelo).
+// Com ?sessionId → detalhe/revisão de um atendimento específico.
 export const Dashboard = () => {
-  const [url, setUrl] = useState('');
+  const [searchParams] = useSearchParams();
+  const sid = searchParams.get('sessionId');
+  return sid ? <SessionDetail key={sid} initialSessionId={sid} /> : <ProcessingQueue />;
+};
+
+const SessionDetail = ({ initialSessionId }: { initialSessionId: string }) => {
   const [ficha, setFicha] = useState('');
-  const [sessionId, setSessionId] = useState('');
+  const [sessionId, setSessionId] = useState(initialSessionId);
   const [status, setStatus] = useState('PENDING');
   const [summary, setSummary] = useState('');
   const [hasRawContent, setHasRawContent] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
-  const [options, setOptions] = useState({ do_transcribe: true, do_upload_images: true, do_summary: true, do_insert_center: false });
   const [centerInserted, setCenterInserted] = useState(false);
   const [centerDuplicate, setCenterDuplicate] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [driveFolderUrl, setDriveFolderUrl] = useState<string | null>(null);
-  const [fromHistory, setFromHistory] = useState(false);
 
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const logEndRef = useRef<HTMLDivElement>(null);
+  const logPanelRef = useRef<HTMLDivElement>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Botão Debug JSON visível apenas para administradores
@@ -55,16 +63,15 @@ export const Dashboard = () => {
   }, [navigate]);
 
   useEffect(() => {
-    const sid = searchParams.get('sessionId');
-    if (!sid) return;
+    const sid = initialSessionId;
     let cancelled = false;
-    setFromHistory(true);
     api.get(`/sessions/${sid}/status`).then(res => {
       if (cancelled) return;
       const d = res.data;
       setSessionId(d.sessionId);
       setFicha(d.ficha || '');
       setStatus(d.status);
+      setLogs(d.logs ?? []);
       setHasRawContent(d.hasRawContent ?? false);
       setCenterInserted(d.centerInserted ?? false);
       setCenterDuplicate(d.centerDuplicate ?? false);
@@ -74,11 +81,15 @@ export const Dashboard = () => {
       else if (d.summary?.originalSummary) setSummary(d.summary.originalSummary);
       if (ACTIVE_STATUSES.includes(d.status)) startPolling(d.sessionId);
     }).catch(() => {
-      if (!cancelled) navigate('/fichas');
+      if (!cancelled) navigate('/dashboard');
     });
     return () => { cancelled = true; };
   }, []);  // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { logEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [logs]);
+  // Rola só o painel de logs (não a página) e só quando chegam linhas novas
+  useEffect(() => {
+    const el = logPanelRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logs.length]);
   useEffect(() => () => { if (intervalRef.current) clearInterval(intervalRef.current); }, []);
 
   const isActive = ACTIVE_STATUSES.includes(status);
@@ -118,25 +129,6 @@ export const Dashboard = () => {
         intervalRef.current = null;
       }
     }, 2000);
-  };
-
-  const handleStart = async () => {
-    if (!url || !ficha) return alert('Preencha URL e Ficha');
-    setLoading(true);
-    setLogs([]);
-    setSummary('');
-    setHasRawContent(false);
-    try {
-      const res = await api.post('/sessions/start', { url, ficha, ...options });
-      const sid = res.data.sessionId;
-      setSessionId(sid);
-      setStatus('PROCESSING');
-      startPolling(sid);
-    } catch (e: any) {
-      alert(e.response?.data?.detail || 'Erro ao iniciar');
-    } finally {
-      setLoading(false);
-    }
   };
 
   const handleStop = async () => {
@@ -208,8 +200,16 @@ export const Dashboard = () => {
     window.open(`${api.defaults.baseURL}/sessions/${sessionId}/report-html`, '_blank');
   };
 
-  const handleViewPdfPublico = () => {
-    window.open(`${api.defaults.baseURL}/sessions/${sessionId}/report-html?public_only=true`, '_blank');
+  // PDF gerado no servidor: o download já vem nomeado com o número da ficha
+  // (o cookie httpOnly vai junto na navegação, sem expor o token na URL)
+  const handleDownloadPdf = (publicOnly: boolean) => {
+    const params = new URLSearchParams({ download: 'true' });
+    if (publicOnly) params.set('public_only', 'true');
+    const link = document.createElement('a');
+    link.href = `${api.defaults.baseURL}/sessions/${sessionId}/report-html?${params.toString()}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   const handleInsertMGM = async () => {
@@ -222,22 +222,11 @@ export const Dashboard = () => {
     }
   };
 
-  const handleReset = () => {
-    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
-    setStatus('PENDING');
-    setSessionId('');
-    setLogs([]);
-    setSummary('');
-    setHasRawContent(false);
-    setCenterInserted(false);
-    setCenterDuplicate(false);
-    setUrl('');
-    setFicha('');
-    setOptions({ do_transcribe: true, do_upload_images: true, do_summary: true, do_insert_center: false });
+  // Volta para a tela anterior (fila ou histórico); se aberto direto pelo link, vai para a fila
+  const handleBack = () => {
+    if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
+    else navigate('/dashboard');
   };
-
-  const toggleOption = (key: keyof typeof options) =>
-    setOptions(prev => ({ ...prev, [key]: !prev[key] }));
 
   const logClass = (line: string) => {
     if (line.includes('ERRO') || line.includes('FALHA')) return 'log-line error';
@@ -255,17 +244,15 @@ export const Dashboard = () => {
           {/* Coluna Principal */}
           <div>
             <div className="glass-panel card">
-              {fromHistory && (
-                <button
-                  style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', color: 'var(--text-muted, #888)', cursor: 'pointer', fontSize: '0.85rem', marginBottom: '12px', padding: 0 }}
-                  onClick={() => navigate('/fichas')}
-                >
-                  <ArrowLeft size={15} /> Voltar às Fichas
-                </button>
-              )}
-              <h2 className="card-title">{fromHistory ? `Atendimento — Ficha ${ficha || sessionId}` : 'Nova Ocorrência'}</h2>
+              <button
+                style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', color: 'var(--text-muted, #888)', cursor: 'pointer', fontSize: '0.85rem', marginBottom: '12px', padding: 0 }}
+                onClick={handleBack}
+              >
+                <ArrowLeft size={15} /> Voltar
+              </button>
+              <h2 className="card-title">{`Atendimento — Ficha ${ficha || sessionId}`}</h2>
 
-              {fromHistory && driveFolderUrl && !driveFolderUrl.includes('mock') && (
+              {driveFolderUrl && !driveFolderUrl.includes('mock') && (
                 <a
                   href={driveFolderUrl}
                   target="_blank"
@@ -275,50 +262,6 @@ export const Dashboard = () => {
                   <FolderOpen size={15} />
                   Pasta de imagens no Google Drive
                 </a>
-              )}
-
-              {!fromHistory && (
-                <>
-                  <div className="input-group">
-                    <label>URL do Velox</label>
-                    <input type="text" className="input-control"
-                      placeholder="https://app.velox.run/chat?sessionId=..."
-                      value={url} onChange={e => setUrl(e.target.value)} disabled={isActive} />
-                  </div>
-
-                  <div className="input-group">
-                    <label>Número da Ficha</label>
-                    <input type="text" className="input-control"
-                      placeholder="Ex: 12345"
-                      value={ficha} onChange={e => setFicha(e.target.value)} disabled={isActive} />
-                  </div>
-
-                  <div className="input-group">
-                    <label>Opções do Pipeline</label>
-                    <div className="options-group">
-                      <label className="option-item">
-                        <input type="checkbox" checked={options.do_transcribe}
-                          onChange={() => toggleOption('do_transcribe')} disabled={isActive} />
-                        Transcrever áudios
-                      </label>
-                      <label className="option-item">
-                        <input type="checkbox" checked={options.do_upload_images}
-                          onChange={() => toggleOption('do_upload_images')} disabled={isActive} />
-                        Enviar imagens ao Drive
-                      </label>
-                      <label className="option-item">
-                        <input type="checkbox" checked={options.do_summary}
-                          onChange={() => toggleOption('do_summary')} disabled={isActive} />
-                        Gerar resumo com IA
-                      </label>
-                      <label className="option-item">
-                        <input type="checkbox" checked={options.do_insert_center}
-                          onChange={() => toggleOption('do_insert_center')} disabled={isActive} />
-                        Inserir no Center
-                      </label>
-                    </div>
-                  </div>
-                </>
               )}
 
               <div className="start-row">
@@ -335,24 +278,16 @@ export const Dashboard = () => {
                       <Square size={18} /> Parar
                     </button>
                   </>
-                ) : !fromHistory ? (
-                  <button className="btn btn-primary"
-                    onClick={TERMINAL_STATUSES.includes(status) ? handleReset : handleStart}
-                    disabled={loading || (status === 'PENDING' && (!url || !ficha))}>
-                    <Play size={18} />
-                    {TERMINAL_STATUSES.includes(status) ? 'Nova Ocorrência' : 'Iniciar Processamento'}
-                  </button>
                 ) : null}
               </div>
 
               {/* Painel de Logs */}
               {(logs.length > 0 || isActive) && (
-                <div className="log-panel">
+                <div className="log-panel" ref={logPanelRef}>
                   {logs.length === 0 && <span className="log-line">Aguardando logs...</span>}
                   {logs.map((line, idx) => (
                     <div key={idx} className={logClass(line)}>{line}</div>
                   ))}
-                  <div ref={logEndRef} />
                 </div>
               )}
             </div>
@@ -374,11 +309,14 @@ export const Dashboard = () => {
                   )}
                   {summary && (
                     <>
-                      <button className="btn" style={{ background: 'rgba(79,110,247,0.15)', border: '1px solid rgba(79,110,247,0.4)', color: '#7fa4ff' }} onClick={handleViewPdf}>
-                        <Printer size={18} /> Visualizar PDF
+                      <button className="btn" style={{ background: 'rgba(79,110,247,0.15)', border: '1px solid rgba(79,110,247,0.4)', color: '#7fa4ff' }} onClick={() => handleDownloadPdf(false)}>
+                        <Download size={18} /> Baixar PDF
                       </button>
-                      <button className="btn" style={{ background: 'rgba(52,211,153,0.12)', border: '1px solid rgba(52,211,153,0.35)', color: '#34d399' }} onClick={handleViewPdfPublico}>
-                        <Printer size={18} /> PDF Público
+                      <button className="btn" style={{ background: 'rgba(52,211,153,0.12)', border: '1px solid rgba(52,211,153,0.35)', color: '#34d399' }} onClick={() => handleDownloadPdf(true)}>
+                        <Download size={18} /> Baixar PDF Público
+                      </button>
+                      <button className="btn" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid var(--border)' }} onClick={handleViewPdf}>
+                        <Printer size={18} /> Visualizar
                       </button>
                     </>
                   )}
@@ -399,7 +337,7 @@ export const Dashboard = () => {
               <div className="glass-panel card" style={{ marginTop: '24px' }}>
                 <h2 className="card-title">Quadro de Revisão</h2>
 
-                {centerDuplicate && !centerInserted && (
+                {SHOW_CENTER_INSERT && centerDuplicate && !centerInserted && (
                   <div style={{ background: 'rgba(234,179,8,0.12)', border: '1px solid rgba(234,179,8,0.35)', borderRadius: '8px', padding: '10px 14px', marginBottom: '16px', fontSize: '0.85rem', color: '#facc15' }}>
                     Ocorrência duplicada encontrada no Center para esta ficha. Revise o relatório e clique em "Inserir MGM" para inserir mesmo assim.
                   </div>
@@ -415,9 +353,11 @@ export const Dashboard = () => {
                   <button className="btn btn-accent" onClick={handleSaveDraft}>
                     <Save size={18} /> Salvar Rascunho
                   </button>
-                  <button className="btn btn-accent" onClick={handleInsertMGM}>
-                    <Send size={18} /> {centerDuplicate && !centerInserted ? 'Inserir MGM mesmo assim' : 'Inserir MGM (Center)'}
-                  </button>
+                  {SHOW_CENTER_INSERT && (
+                    <button className="btn btn-accent" onClick={handleInsertMGM}>
+                      <Send size={18} /> {centerDuplicate && !centerInserted ? 'Inserir MGM mesmo assim' : 'Inserir MGM (Center)'}
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -435,7 +375,7 @@ export const Dashboard = () => {
             {status === 'CANCELLED' && (
               <div className="glass-panel card" style={{ marginTop: '24px', borderColor: 'var(--text-muted)' }}>
                 <h2 className="card-title" style={{ color: 'var(--text-muted)' }}>Processamento cancelado</h2>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Clique em "Nova Ocorrência" para recomeçar.</p>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Inicie novamente pela tela de Nova Ocorrência.</p>
               </div>
             )}
           </div>

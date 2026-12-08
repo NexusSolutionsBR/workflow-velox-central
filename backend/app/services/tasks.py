@@ -20,12 +20,18 @@ from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.core.database import engine
 from app.models.domain import SessionRecord, MediaFile, Summary, ScheduledSync
-from app.services.velox import fetch_session_messages
+from app.services.velox import (
+    fetch_session_messages,
+    fetch_session_notes,
+    fetch_session_type,
+    solicitante_from_notes,
+)
 from app.services.gdrive import find_or_create_folder, upload_file
 from app.services.center_service import (
     get_existing_occurrences as center_get_existing,
     find_description_duplicates,
     parse_summary_to_occurrences,
+    ficha_context_for_ai,
     insert_occurrence as center_insert_occurrence,
 )
 from app.agents import transcribe_audio, generate_summary
@@ -74,6 +80,12 @@ async def _download_file(url: str, dest_path: str) -> bool:
         return False
 
 
+def _file_ext(file_info: dict, default: str) -> str:
+    """Extensão com ponto — a Helena devolve "mp3" (sem ponto) nos arquivos enviados pela plataforma."""
+    ext = file_info.get("extension") or default
+    return ext if ext.startswith(".") else f".{ext}"
+
+
 async def _upload_images_from_messages(session_id: str, ficha: str, messages: list):
     """Faz upload das imagens ainda não enviadas, com filtro de intervalo.
     Permite até GDRIVE_IMAGE_MAX_PER_INTERVAL imagens a cada GDRIVE_IMAGE_INTERVAL_MINUTES minutos.
@@ -110,7 +122,7 @@ async def _upload_images_from_messages(session_id: str, ficha: str, messages: li
 
             image_idx += 1
             file_id = file_info.get("id")
-            ext = file_info.get("extension", ".jpg")
+            ext = _file_ext(file_info, ".jpg")
             created_at = msg.get("createdAt") or msg.get("timestamp", "")
 
             try:
@@ -214,6 +226,31 @@ def process_session(session_id: str, ficha: str, do_transcribe: bool = True, do_
     asyncio.run(_async_process_session(session_id, ficha, do_transcribe, do_upload_images, do_summary, do_insert_center))
 
 
+def _ficha_context(session_id: str, ficha: str | None, solicitante: str = "") -> dict:
+    """Cabeçalho da ficha no Center para o agente de resumo (cliente, serviço, resultado...).
+    Se o Center falhar, o resumo segue só com a conversa. `solicitante` é o texto da nota
+    interna da Helena que identifica o operador solicitante (vazio = regra da conversa)."""
+    data: dict = {}
+    if ficha:
+        data, error = ficha_context_for_ai(ficha)
+        data = dict(data or {})
+        if error:
+            _log(session_id, f"[Resumo] Aviso: dados da ficha no Center indisponíveis ({error}) — usando só a conversa")
+        else:
+            _log(session_id, f"[Resumo] Dados da ficha carregados do Center (cliente: {data.get('CLIENTE') or '—'})")
+    if solicitante:
+        data["OPERADOR SOLICITANTE"] = solicitante
+        _log(session_id, f"[Resumo] Operador solicitante pela nota interna: {solicitante}")
+    else:
+        _log(session_id, "[Resumo] Sem nota interna do solicitante — identificando pela conversa")
+    return data
+
+
+async def _solicitante_note(session_id: str) -> str:
+    """Texto da nota interna (Helena) que identifica o operador solicitante, ou ""."""
+    return solicitante_from_notes(await fetch_session_notes(session_id))
+
+
 async def _async_process_session(session_id: str, ficha: str, do_transcribe: bool, do_upload_images: bool, do_summary: bool, do_insert_center: bool = False):
     _log(session_id, f"[Pipeline] Iniciando para sessionId={session_id}, ficha={ficha}")
     _log(session_id, f"[Pipeline] Opções: transcrever={do_transcribe}, imagens={do_upload_images}, resumo={do_summary}, center={do_insert_center}")
@@ -239,6 +276,14 @@ async def _async_process_session(session_id: str, ficha: str, do_transcribe: boo
 
         if _is_cancelled(session_id):
             return
+
+        # Em grupo a Helena não informa quem enviou cada mensagem recebida
+        session_type = await fetch_session_type(session_id)
+        is_group = session_type == "GROUP"
+        if session_type is None:
+            _log(session_id, "[Pipeline] Aviso: não foi possível identificar o tipo da sessão — tratando como individual")
+        elif is_group:
+            _log(session_id, "[Pipeline] Sessão de GRUPO — mensagens recebidas serão marcadas como [participante]")
 
         tmp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../tmp"))
         os.makedirs(tmp_dir, exist_ok=True)
@@ -285,7 +330,7 @@ async def _async_process_session(session_id: str, ficha: str, do_transcribe: boo
                 if direction == "TO_HUB":
                     quem = "operador"
                 elif direction == "FROM_HUB":
-                    quem = "prestador"
+                    quem = "participante" if is_group else "prestador"
                 else:
                     quem = ""
 
@@ -297,7 +342,7 @@ async def _async_process_session(session_id: str, ficha: str, do_transcribe: boo
 
                 elif msg_type == "AUDIO" and file_info and file_info.get("publicUrlDownload"):
                     audio_idx += 1
-                    ext = file_info.get("extension", ".mp3")
+                    ext = _file_ext(file_info, ".mp3")
                     file_id = file_info.get("id", "audio")
                     dest_path = os.path.join(tmp_dir, f"{file_id}{ext}")
 
@@ -307,10 +352,15 @@ async def _async_process_session(session_id: str, ficha: str, do_transcribe: boo
                              f"áudio {audio_idx}/{total_audios}: baixando")
                         if await _download_file(file_info["publicUrlDownload"], dest_path):
                             transcription = transcribe_audio(dest_path)
-                            msg_text = f"[{dt_str}] {quem_prefix}ÁUDIO (Transcrito): {transcription}"
+                            if transcription.startswith("[Erro na transcrição]"):
+                                msg_text = f"[{dt_str}] {quem_prefix}ÁUDIO: (Falha na transcrição)"
+                                resultado = "FALHA na transcrição"
+                            else:
+                                msg_text = f"[{dt_str}] {quem_prefix}ÁUDIO (Transcrito): {transcription}"
+                                resultado = f"OK ({len(transcription)} chars)"
                             _log(session_id,
                                  f"[Pipeline] msg {i}/{total_msgs} — "
-                                 f"áudio {audio_idx}/{total_audios}: OK ({len(transcription)} chars)")
+                                 f"áudio {audio_idx}/{total_audios}: {resultado}")
                             try:
                                 os.remove(dest_path)
                             except OSError:
@@ -325,10 +375,14 @@ async def _async_process_session(session_id: str, ficha: str, do_transcribe: boo
 
                 elif msg_type == "IMAGE" and file_info:
                     msg_text = f"[{dt_str}] IMAGEM: {file_info.get('name', file_info.get('id', ''))}"
+                    if msg.get("text"):
+                        msg_text += f"\n[{dt_str}] {quem_prefix}LEGENDA DA IMAGEM: {msg['text']}"
 
                 elif msg_type == "VIDEO":
                     name = file_info.get("name", "video") if file_info else ""
                     msg_text = f"[{dt_str}] VÍDEO: {name}"
+                    if msg.get("text"):
+                        msg_text += f"\n[{dt_str}] {quem_prefix}LEGENDA DO VÍDEO: {msg['text']}"
 
                 elif msg_type == "LOCATION":
                     loc = (msg.get("details") or {}).get("location") or {}
@@ -391,7 +445,10 @@ async def _async_process_session(session_id: str, ficha: str, do_transcribe: boo
             _log(session_id, "[Pipeline] Gerando resumo com IA...")
             try:
                 content_for_summary = ai_content if ai_content else chronological_content
-                summary_text = generate_summary(content_for_summary)
+                solicitante = await _solicitante_note(session_id)
+                summary_text = generate_summary(
+                    content_for_summary, _ficha_context(session_id, ficha, solicitante)
+                )
                 with Session(engine) as db_session:
                     existing = db_session.exec(
                         select(Summary).where(Summary.session_id == session_id)
@@ -564,7 +621,11 @@ def summarize_session(session_id: str):
         else:
             _log(session_id,
                  f"[Resumo] Conteúdo carregado ({len(raw_content)} chars) — enviando para os agentes")
-        summary_text = generate_summary(content_for_ai)
+        with Session(engine) as db_s:
+            rec = db_s.exec(select(SessionRecord).where(SessionRecord.session_id == session_id)).first()
+            ficha = rec.ficha if rec else None
+        solicitante = asyncio.run(_solicitante_note(session_id))
+        summary_text = generate_summary(content_for_ai, _ficha_context(session_id, ficha, solicitante))
         _log(session_id, f"[Resumo] Gerado com sucesso ({len(summary_text)} chars)")
 
         with Session(engine) as db_session:

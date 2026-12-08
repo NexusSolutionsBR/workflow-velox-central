@@ -19,6 +19,10 @@ celery_app.conf.update(
     broker_connection_timeout=10,
     broker_transport_options={"visibility_timeout": _visibility_timeout},
     result_backend_transport_options={"visibility_timeout": _visibility_timeout},
+    # Execução paralela entre fichas/usuários: cada processo do pool reserva só
+    # 1 task por vez, para que um pipeline longo não segure outras fichas na fila
+    # enquanto há processos livres. (Tasks com countdown/ETA não contam nesse limite.)
+    worker_prefetch_multiplier=1,
 )
 
 # Auto-discover

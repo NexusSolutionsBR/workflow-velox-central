@@ -51,7 +51,8 @@ services:
         condition: service_healthy
       backend:
         condition: service_started
-    command: celery -A app.core.celery_app worker --loglevel=info
+    # CELERY_CONCURRENCY = quantos atendimentos processam ao mesmo tempo (padrão 10).
+    command: celery -A app.core.celery_app worker --loglevel=info --concurrency=${CELERY_CONCURRENCY:-10} -O fair
     restart: unless-stopped
 
   frontend:

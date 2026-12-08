@@ -92,10 +92,15 @@ Cada linha segue o padrão:
 ```
 
 - `direction: TO_HUB` → `[operador]`
-- `direction: FROM_HUB` → `[prestador]`
+- `direction: FROM_HUB` → `[prestador]`; em sessão de grupo (`type: GROUP` em `/v2/session/{id}`) → `[participante]`, pois a API da Helena não informa o remetente
+- Mensagens apagadas (`status: DELETED`) são descartadas em `fetch_session_messages`
 - Timestamp com segundos, fuso `America/Cuiaba`
 - Fallback de timestamp: `createdAt || timestamp`
 - Mensagens ordenadas por `createdAt` antes do loop
+
+### Processamento paralelo
+
+Vários atendimentos processam ao mesmo tempo (de um ou vários operadores). O worker roda com `--concurrency=${CELERY_CONCURRENCY:-10} -O fair` (docker-compose) e `worker_prefetch_multiplier=1` (`celery_app.py`), para que um pipeline longo não segure outras fichas na fila. Para aumentar a capacidade, defina `CELERY_CONCURRENCY` no `.env`. O único bloqueio é a mesma **ficha** em outra sessão ativa (409 em `/start`).
 
 ### Tasks Celery disponíveis
 
@@ -120,11 +125,12 @@ COMPLETED → SYNCING     → COMPLETED  (ao clicar "Enviar Novas Imagens" ou ex
 
 **Agente único** via Agno (`generate_summary`):
 
-- **ReportAgent** — recebe a timeline com identificação de remetente (`[operador]`/`[prestador]`) e produz diretamente o relatório no formato final:
+- **ReportAgent** — recebe a timeline com identificação de remetente (`[operador]`/`[prestador]`/`[participante]`) **e o bloco DADOS DO ATENDIMENTO** (cliente, tipo de ocorrência, serviço, cidade/UF, veículo localizado/recuperado — `center_service.ficha_context_for_ai`, buscado no Center pelo número da ficha; se o Center falhar, segue só com a conversa). O campo **OPERADOR SOLICITANTE** vem da **nota interna** da sessão na Helena (`GET /chat/v1/session/{id}/note` — a listagem de mensagens não traz notas): `velox.solicitante_from_notes` pega a primeira nota que começa com SR/SRA/SOLICITANTE/OPERADOR (ex.: "SR GUSTAVO REDIN DA NEXUS SOLUTIONS") e o agente usa só o nome. Sem essa nota, o agente identifica o solicitante pela conversa ou omite o nome. Escreve o resumo em **4 blocos rotulados**: `ACIONAMENTO:`, `ATUAÇÃO NO LOCAL:`, `RESULTADO:` e `ENCERRAMENTO:` (máx. 800 caracteres). O cliente é sempre a empresa contratante; o único nome de pessoa permitido é o do operador solicitante da central do cliente. O código (`generate_summary`) junta os blocos em **uma linha** e monta uma única movimentação PÚBLICA com a data e hora da última mensagem que não seja só foto ou vídeo:
   ```
-  N. DD/MM/YYYY, HH:MM:SS — SEÇÃO: DESCRIÇÃO EM MAIÚSCULO
+  1. DD/MM/YYYY, HH:MM:SS — PÚBLICA — ACIONAMENTO: ... ATUAÇÃO NO LOCAL: ... RESULTADO: ... ENCERRAMENTO: ...
   ```
-  Regras: granularidade cronológica (um evento por linha), timestamps extraídos da timeline de origem (nunca inventados), atribuição correta de sujeitos, linguagem técnica formal em maiúsculo.
+  O formato é obrigatório: o Center (`parse_summary_to_occurrences`), o Quadro de Revisão (`ReportLineEditor`) e o PDF público (`public_only`) leem linha a linha. No PDF, `_summary_line_html` separa os blocos pelos rótulos (um parágrafo por bloco, rótulo em negrito).
+  Falha do provider de IA levanta exceção (o Agno devolve o erro como conteúdo) — nunca salvar o erro como relatório.
 
 O provider de IA é configurado via `.env` (`AI_PROVIDER` + `AI_CHAT_MODEL`). Imports dos providers são lazy em `llm_factory.py` — apenas o provider configurado é carregado.
 
@@ -170,13 +176,14 @@ Para cancelar antes da execução: `DELETE /api/sessions/scheduled-syncs/{id}` �
 | Método | Endpoint | Descrição |
 |---|---|---|
 | GET | `/api/sessions` | Lista paginada de sessões (filtros `ficha`, `status`, `page`, `per_page`) — alimenta a página `/fichas` |
+| GET | `/api/sessions/tracker?ids=a,b` | Status resumido em lote (último log, status, resumo) das sessões pedidas + todas as ativas do usuário — alimenta a fila do Dashboard |
 | POST | `/api/sessions/start` | Inicia pipeline |
 | GET | `/api/sessions/{id}/status` | Status + logs + resumo |
 | POST | `/api/sessions/{id}/cancel` | Cancela |
 | POST | `/api/sessions/{id}/summarize` | Gera relatório com IA |
 | DELETE | `/api/sessions/{id}/summary` | Apaga resumo do banco |
 | PUT | `/api/sessions/{id}/summary` | Salva rascunho editado (`summaryText`) |
-| GET | `/api/sessions/{id}/report-html` | Página HTML otimizada para impressão/PDF (auth via cookie httpOnly; `?public_only=true` reenumera só linhas não-vazias) |
+| GET | `/api/sessions/{id}/report-html` | Página HTML do relatório (auth via cookie httpOnly; `?public_only=true` reenumera só linhas não-vazias; `?download=true` devolve o **PDF gerado no servidor** via WeasyPrint, com `Content-Disposition` `{ficha}.pdf` / `{ficha} - Público.pdf`) |
 | POST | `/api/sessions/{id}/sync-images` | Sincroniza imagens novas |
 | GET | `/api/sessions/{id}/export` | Download .txt (resumo + timeline) |
 | GET | `/api/sessions/{id}/debug-messages` | JSON com mensagens texto brutas para debug |
@@ -199,12 +206,14 @@ Logs do pipeline são escritos no Redis (`pipeline_logs:{session_id}`, lista, TT
 
 ### Frontend (`frontend/src/pages/Dashboard.tsx`)
 
+`/dashboard` sem `?sessionId` renderiza a **fila de processamentos** (`components/ProcessingQueue.tsx`): o formulário nunca trava, cada início entra na fila (ids salvos em `localStorage` `velox:fila:{userId}`) e a lista é atualizada por um único polling em lote (`GET /api/sessions/tracker`, 2,5s). Com `?sessionId=X` renderiza o detalhe/revisão daquele atendimento (`SessionDetail`).
+
 Fluxo do operador:
 
 1. Preenche URL da sessão + ficha
 2. Seleciona opções: transcrever áudios / enviar imagens / gerar resumo com IA
-3. Clica **Iniciar Processamento** → `POST /api/sessions/start`
-4. Frontend faz polling `GET /api/sessions/{id}/status` a cada 2s, exibe logs em tempo real
+3. Clica **Iniciar Processamento** → `POST /api/sessions/start` — o item entra na fila e o formulário é liberado para a próxima ficha
+4. Clica **Detalhes/Revisar** no item da fila → `/dashboard?sessionId=X`, que faz polling `GET /api/sessions/{id}/status` a cada 2s e exibe logs em tempo real
 5. Botão **Parar** disponível durante processamento → `POST /api/sessions/{id}/cancel`
 6. Quando `COMPLETED`, aparecem:
    - **Resumir Relatório** (se sem resumo) → `POST /api/sessions/{id}/summarize`
@@ -214,8 +223,9 @@ Fluxo do operador:
    - **Debug JSON** → `GET /api/sessions/{id}/debug-messages` (download `.json`)
 7. Com resumo: **Quadro de Revisão** com editor de texto e três ações:
    - **Salvar Rascunho** → `PUT /api/sessions/{id}/summary` — persiste edições no banco antes de qualquer envio
-   - **Visualizar PDF** → abre `GET /api/sessions/{id}/report-html?token=...` em nova aba; o browser dispara `window.print()` automaticamente
-   - **Inserir MGM (Center)** → `POST /api/center/mgm`
+   - **Baixar PDF** / **Baixar PDF Público** → `GET /api/sessions/{id}/report-html?download=true[&public_only=true]` — PDF gerado no servidor, já nomeado com o número da ficha (o diálogo "Microsoft Print to PDF" ignora o `<title>`, por isso não dependemos da impressão do browser)
+   - **Visualizar** → abre a página HTML em nova aba (botões Baixar PDF / Imprimir)
+   - **Inserir MGM (Center)** → `POST /api/center/mgm` — **escondido no front** (`SHOW_CENTER_INSERT = false` em `Dashboard.tsx`); a opção "Inserir no Center" também foi removida do formulário
 
 ### Frontend — Página de Tarefas Pendentes (`frontend/src/pages/PendingTasks.tsx`)
 
@@ -298,6 +308,7 @@ A URL base da API vem de `VITE_API_URL` (inclui o prefixo `/api`). Sem proxy Vit
 - **Docs desligadas por padrão** — `/docs`, `/redoc` e `/openapi.json` só existem quando `ENABLE_DOCS=true`. Mantém a superfície da API oculta de quem não tem token. Habilitar apenas em dev.
 - **`/api/audit` é ADMIN-only** — usa `require_role(["ADMIN"])`. Não relaxar para OPERATOR (expõe IPs e ações de todos).
 - **Headers de segurança** — `SecurityHeadersMiddleware` em `main.py` aplica `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` e `Cache-Control` a todas as respostas.
+- **PDF do relatório (WeasyPrint)** — `_render_report_pdf` em `sessions.py`; a imagem instala `libpango`/`libharfbuzz-subset0` e `fonts-lato` (fonte offline). O template `report.html` precisa funcionar no Chrome (tela) **e** no WeasyPrint: evitar `grid-column: 1 / -1` (use `span 2`) e testar os dois ao mexer no layout.
 - **Escaping no `report-html`** — todo valor dinâmico passa por `html.escape()` (`_fill_template`, summary, drive_url). Nunca interpolar input do usuário sem escapar.
 
 ---
