@@ -5,7 +5,7 @@ from sqlmodel import SQLModel
 from sqlalchemy import text
 from app.core.database import engine
 from app.core.config import settings
-from app.api import auth, sessions, center, audit
+from app.api import auth, sessions, center, audit, gerador
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -122,6 +122,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Gerador de Relatórios: o front lê o nome do arquivo (placa/ficha) do Content-Disposition
+    expose_headers=["Content-Disposition"],
 )
 
 app.add_middleware(AuditLogMiddleware)
@@ -132,6 +134,7 @@ api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(sessions.router, prefix="/sessions", tags=["sessions"])
 api_router.include_router(center.router, prefix="/center", tags=["center"])
 api_router.include_router(audit.router, prefix="/audit", tags=["audit"])
+api_router.include_router(gerador.router, prefix="/gerador", tags=["gerador"])
 app.include_router(api_router)
 
 @app.get("/")

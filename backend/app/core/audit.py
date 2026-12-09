@@ -9,13 +9,16 @@ from app.core.config import settings
 # Leituras de alta frequência (polling/listagem) que NÃO devem poluir a auditoria.
 # Mantemos no log apenas ações relevantes (login, start, cancel, insert, export, etc.).
 def _should_audit(method: str, path: str) -> bool:
-    if not path.startswith(("/api/sessions", "/api/center", "/api/auth")):
+    if not path.startswith(("/api/sessions", "/api/center", "/api/auth", "/api/gerador")):
         return False
     if method == "GET":
         # listagens e polling de status — puro ruído, registrado a cada 2s
-        if path in ("/api/sessions", "/api/sessions/scheduled-syncs"):
+        if path in ("/api/sessions", "/api/sessions/scheduled-syncs", "/api/gerador/modelos"):
             return False
         if path.endswith("/status"):
+            return False
+        # Prévias das fotos do Drive no Gerador de Relatórios (uma request por foto)
+        if path.startswith("/api/gerador/drive/fotos/"):
             return False
     return True
 

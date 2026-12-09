@@ -13,11 +13,13 @@ backend/
 │   │   ├── __init__.py            # Re-exporta transcribe_audio, generate_summary
 │   │   ├── llm_factory.py         # Fábrica de modelos Agno (OpenAI / Google / Anthropic)
 │   │   ├── summarizer_agent.py    # ReportAgent — gera relatório técnico formal
+│   │   ├── gerador_agent.py       # Gerador de Relatórios — descrição em texto corrido a partir das ocorrências do Center
 │   │   └── transcriber_agent.py   # TranscriberAgent — transcrição Whisper (OpenAI)
 │   ├── api/
 │   │   ├── auth.py                # POST /api/auth/login, /api/auth/logout
 │   │   ├── audit.py               # GET /api/audit — logs de auditoria paginados
 │   │   ├── center.py              # POST /api/center/mgm — integração Center API
+│   │   ├── gerador.py             # /api/gerador — Gerador de Relatórios (modelos, analisar, resumo, documento)
 │   │   └── sessions.py            # Todos os endpoints de sessão (ver tabela abaixo)
 │   ├── core/
 │   │   ├── audit.py               # AuditLogMiddleware — loga todas as requests silenciosamente
@@ -35,6 +37,12 @@ backend/
 │   │   ├── debug_velox.py         # Teste da Helena API
 │   │   └── oauth_setup.py         # Fluxo OAuth para obter refresh token do Drive
 │   ├── services/
+│   │   ├── gerador/               # Gerador de Relatórios
+│   │   │   ├── modelos.py         # ModeloRelatorio + registro MODELOS (BRK; novos modelos entram aqui)
+│   │   │   ├── parser.py          # Texto colado "Rótulo: valor" → campos do modelo
+│   │   │   ├── ocorrencias.py     # Ocorrências relevantes do Center para a IA
+│   │   │   ├── drive_fotos.py     # Fotos da pasta da ficha no Drive (lista, prévia, download)
+│   │   │   └── documento.py       # DOCX (python-docx) + PDF (LibreOffice headless)
 │   │   ├── gdrive.py              # Upload ao Google Drive (OAuth / Service Account / mock)
 │   │   ├── tasks.py               # Tasks Celery: process_session, summarize_session, sync_session_images
 │   │   └── velox.py               # fetch_session_messages — paginação Helena API
@@ -118,6 +126,19 @@ Todos os endpoints têm o prefixo `/api`, registrado em `main.py` via `APIRouter
 | `/api/sessions` | `api/sessions.py` | sessions |
 | `/api/center` | `api/center.py` | center |
 | `/api/audit` | `api/audit.py` | audit |
+| `/api/gerador` | `api/gerador.py` | gerador |
+
+### `/api/gerador` — Gerador de Relatórios
+
+| Método | Endpoint | Descrição |
+|---|---|---|
+| GET | `/api/gerador/modelos` | Modelos disponíveis com seções e campos (alimenta a tela) |
+| GET | `/api/gerador/ficha?ficha=&modelo=` | Campos do modelo que o Center já tem (`campos_center`) → `{dados, erro}` |
+| GET | `/api/gerador/drive/fotos?ficha=` | Fotos da pasta da ficha no Drive → `{pasta, fotos: [{id, nome, mimeType}]}` (ordem cronológica) |
+| GET | `/api/gerador/drive/fotos/{id}?ficha=` | Imagem para prévia (só arquivos da pasta da ficha; não auditado) |
+| POST | `/api/gerador/analisar` | `{modelo, texto}` → `{dados, encontrados}` (todos os campos do modelo) |
+| POST | `/api/gerador/resumo` | `{modelo, ficha, dados}` → ocorrências do Center + IA → `{status, resumo, totalOcorrencias}` (`warning` se não houver ocorrências) |
+| POST | `/api/gerador/documento` | Multipart `modelo, resumo, dados(JSON), ficha, formato(docx\|pdf), itens(JSON), fotos[]` → arquivo. `itens` na ordem do documento: `{origem:"drive", id, legenda}` (baixada do Drive, só da pasta da ficha) ou `{origem:"upload", legenda}` (consome `fotos[]` em ordem; JPG/PNG até 20 MB). Máx. 80 fotos |
 
 ### `/api/sessions` — todos os endpoints
 

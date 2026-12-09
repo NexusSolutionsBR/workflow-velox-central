@@ -34,6 +34,7 @@ frontend/src/
 | `/dashboard` | `Dashboard` | `Layout` (JWT obrigatório) |
 | `/auditoria` | `Audit` | `Layout` |
 | `/tarefas-pendentes` | `PendingTasks` | `Layout` |
+| `/gerador-relatorios` | `ReportGenerator` | `Layout` |
 | `*` | Redirect `/login` | — |
 
 Rotas protegidas são filhas de `<Route element={<Layout />}>`. O `Layout` renderiza o `<Outlet />` no conteúdo principal.
@@ -130,6 +131,12 @@ interface ScheduledSync {
 - Botão **Atualizar**: recarrega a lista
 
 **Colunas da tabela:** Ficha, ID do Chat (truncado), Contato, Agendado Para, Tempo Restante, Status, Ação.
+
+---
+
+### `ReportGenerator.tsx`
+
+Gerador de Relatórios em 3 etapas (dados da ficha → descrição com IA → fotos e documento). O nº da ficha fica na etapa 1: ao sair do campo, os campos que o Center tem são completados (só os vazios). Ao entrar na etapa 3, as fotos da pasta da ficha no Drive carregam sem clique, todas marcadas (prévia servida pelo backend com o cookie); trocar de ficha troca as fotos do Drive e mantém as enviadas do computador. Os modelos, seções e campos vêm de `GET /api/gerador/modelos` — nenhum campo é fixo no front. Fotos enviadas: prévia via `URL.createObjectURL` (liberada ao remover/sair). Ordem por arrastar ou setas; só as marcadas vão para o documento. O download usa `responseType: 'blob'` e o nome vem do `Content-Disposition`. Estado só em memória: sair da página descarta o rascunho.
 
 ---
 

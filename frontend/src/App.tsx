@@ -5,6 +5,7 @@ import { Audit } from './pages/Audit';
 import { PendingTasks } from './pages/PendingTasks';
 import { History } from './pages/History';
 import { FichaReport } from './pages/FichaReport';
+import { ReportGenerator } from './pages/ReportGenerator';
 import { Layout } from './components/Layout';
 import './App.css';
 
@@ -29,6 +30,7 @@ function App() {
           <Route path="/tarefas-pendentes" element={<PendingTasks />} />
           <Route path="/fichas" element={<History />} />
           <Route path="/relatorio-ficha" element={<FichaReport />} />
+          <Route path="/gerador-relatorios" element={<ReportGenerator />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/login" />} />

@@ -202,7 +202,7 @@ Logs do pipeline são escritos no Redis (`pipeline_logs:{session_id}`, lista, TT
 ### Auth e auditoria
 
 - JWT (HS256) emitido por `/api/auth/login`, validado pela dep `CurrentUserDep` (`app/core/security.py`). Sem refresh token.
-- `AuditLogMiddleware` (`app/core/audit.py`) loga silenciosamente todas as requests em `/api/sessions`, `/api/center` e `/api/auth` na tabela `audit_log`. Não aborta em token inválido — a enforcement é por rota.
+- `AuditLogMiddleware` (`app/core/audit.py`) loga silenciosamente todas as requests em `/api/sessions`, `/api/center`, `/api/auth` e `/api/gerador` na tabela `audit_log`. Não aborta em token inválido — a enforcement é por rota.
 
 ### Frontend (`frontend/src/pages/Dashboard.tsx`)
 
@@ -227,6 +227,19 @@ Fluxo do operador:
    - **Visualizar** → abre a página HTML em nova aba (botões Baixar PDF / Imprimir)
    - **Inserir MGM (Center)** → `POST /api/center/mgm` — **escondido no front** (`SHOW_CENTER_INSERT = false` em `Dashboard.tsx`); a opção "Inserir no Center" também foi removida do formulário
 
+### Gerador de Relatórios (`/gerador-relatorios`)
+
+Incorporado do antigo sistema separado "gerador de relatorios". Não depende de sessão Helena nem persiste nada: o documento é montado na hora com o que vem da tela.
+
+Fluxo (3 etapas em `frontend/src/pages/ReportGenerator.tsx`):
+1. Escolhe o **modelo** e informa o **número da ficha** → ao sair do campo, `GET /api/gerador/ficha` completa (só campos vazios) o que o Center tem (`ModeloRelatorio.campos_center`: placa, modelo, cidade/UF, coordenadas, hora do acionamento). Depois cola o texto da 1ª página → `POST /api/gerador/analisar` (parser por rótulos "Rótulo: valor"; o texto prevalece sobre o Center) → campos editáveis por seção. Motorista, transportadora, carga, iscas etc. só existem no texto colado; o `cliente` do Center é a contratante da Velox, não o cliente do relatório
+2. Número da ficha → `POST /api/gerador/resumo`: busca as ocorrências no Center (`get_existing_occurrences`, mesmo `CENTER_IDENTIFICADOR_OCORRENCIAS`), descarta automáticas/"inclusão de ficha"/"avanço de situação" e a IA (Agno, `app/agents/gerador_agent.py`) escreve a descrição em texto corrido, revisável
+3. Ao abrir a etapa, as fotos da **pasta da ficha no Drive** carregam sozinhas (`GET /api/gerador/drive/fotos`, `services/gerador/drive_fotos.py`), em ordem cronológica e todas marcadas; o operador desmarca, reordena, legenda e pode enviar outras do computador. A pasta vem do `drive_folder_url` do atendimento mais recente da ficha ou, sem ele, da pasta com o nome da ficha no Drive. Prévias via `GET /api/gerador/drive/fotos/{id}?ficha=` — só servem arquivos listados na pasta daquela ficha (lista no Redis `gerador:drive:{ficha}`, 1h), pois a conta do Drive enxerga muito mais. Geração → `POST /api/gerador/documento` (multipart: `itens` em JSON na ordem do documento — `{origem: drive, id}` ou `{origem: upload}` — + `fotos[]` dos uploads); o servidor baixa as do Drive em paralelo → DOCX (python-docx) ou PDF (DOCX convertido pelo **LibreOffice headless**, instalado na imagem do backend). Nome do arquivo: `{placa ou ficha} - {modelo} DD_MM_AAAA.ext` via `Content-Disposition` (exposto no CORS)
+
+**Modelos** ficam em `app/services/gerador/modelos.py` (`ModeloRelatorio` registrado em `MODELOS`): seções e campos (com sinônimos de rótulo para o parser), logo (`app/templates/gerador/`), rodapé, instruções da IA e campos de contexto da IA. Para um novo modelo de cliente, basta definir e registrar — parser, IA, DOCX/PDF e a tela (`GET /api/gerador/modelos`) se adaptam. O layout do DOCX (`services/gerador/documento.py`) espelha o modelo oficial BRK (margens, Arial/Calibri, fotos em pares 7,75cm, legenda em fundo #262626): mexer com cuidado.
+
+A conversão para PDF usa um perfil LibreOffice por chamada (`-env:UserInstallation`), para aceitar gerações simultâneas.
+
 ### Frontend — Página de Tarefas Pendentes (`frontend/src/pages/PendingTasks.tsx`)
 
 Nova página em `/tarefas-pendentes`:
@@ -250,6 +263,8 @@ Página em `/fichas`:
 | `/dashboard` | `Dashboard` | Autenticado |
 | `/tarefas-pendentes` | `PendingTasks` | Autenticado |
 | `/fichas` | `History` | Autenticado |
+| `/relatorio-ficha` | `FichaReport` | Autenticado |
+| `/gerador-relatorios` | `ReportGenerator` | Autenticado |
 | `/auditoria` | `Audit` | ADMIN (redireciona para `/dashboard` se não-admin) |
 
 A URL base da API vem de `VITE_API_URL` (inclui o prefixo `/api`). Sem proxy Vite; CORS configurado via `ALLOWED_ORIGINS` no backend.

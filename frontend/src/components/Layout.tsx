@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, ShieldAlert, LogOut, Menu, Clock, History, FileText } from 'lucide-react';
+import { LayoutDashboard, ShieldAlert, LogOut, Menu, Clock, History, FileText, FilePlus2 } from 'lucide-react';
 import logoVelox from '../assets/logo-velox.png';
 import './Layout.css';
 
@@ -116,6 +116,15 @@ export const Layout: React.FC = () => {
           >
             <FileText size={20} />
             <span>Relatório por Ficha</span>
+          </NavLink>
+
+          <NavLink
+            to="/gerador-relatorios"
+            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            onClick={() => setIsSidebarOpen(false)}
+          >
+            <FilePlus2 size={20} />
+            <span>Gerador de Relatórios</span>
           </NavLink>
 
           <NavLink
