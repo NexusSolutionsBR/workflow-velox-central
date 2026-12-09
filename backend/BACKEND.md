@@ -38,11 +38,11 @@ backend/
 │   │   └── oauth_setup.py         # Fluxo OAuth para obter refresh token do Drive
 │   ├── services/
 │   │   ├── gerador/               # Gerador de Relatórios
-│   │   │   ├── modelos.py         # ModeloRelatorio + registro MODELOS (BRK; novos modelos entram aqui)
+│   │   │   ├── modelos.py         # ModeloRelatorio + registro MODELOS (BRK, Buonny, Opentech; novos modelos entram aqui)
 │   │   │   ├── parser.py          # Texto colado "Rótulo: valor" → campos do modelo
 │   │   │   ├── ocorrencias.py     # Ocorrências relevantes do Center para a IA
 │   │   │   ├── drive_fotos.py     # Fotos da pasta da ficha no Drive (lista, prévia, download)
-│   │   │   └── documento.py       # DOCX (python-docx) + PDF (LibreOffice headless)
+│   │   │   └── documento.py       # DOCX (python-docx): um layout por cliente; Buonny/Opentech sobre o papel timbrado
 │   │   ├── gdrive.py              # Upload ao Google Drive (OAuth / Service Account / mock)
 │   │   ├── tasks.py               # Tasks Celery: process_session, summarize_session, sync_session_images
 │   │   └── velox.py               # fetch_session_messages — paginação Helena API
@@ -138,7 +138,7 @@ Todos os endpoints têm o prefixo `/api`, registrado em `main.py` via `APIRouter
 | GET | `/api/gerador/drive/fotos/{id}?ficha=` | Imagem para prévia (só arquivos da pasta da ficha; não auditado) |
 | POST | `/api/gerador/analisar` | `{modelo, texto}` → `{dados, encontrados}` (todos os campos do modelo) |
 | POST | `/api/gerador/resumo` | `{modelo, ficha, dados}` → ocorrências do Center + IA → `{status, resumo, totalOcorrencias}` (`warning` se não houver ocorrências) |
-| POST | `/api/gerador/documento` | Multipart `modelo, resumo, dados(JSON), ficha, formato(docx\|pdf), itens(JSON), fotos[]` → arquivo. `itens` na ordem do documento: `{origem:"drive", id, legenda}` (baixada do Drive, só da pasta da ficha) ou `{origem:"upload", legenda}` (consome `fotos[]` em ordem; JPG/PNG até 20 MB). Máx. 80 fotos |
+| POST | `/api/gerador/documento` | Multipart `modelo, resumo, dados(JSON), ficha, itens(JSON), fotos[]` → DOCX. `itens` na ordem do documento: `{origem:"drive", id, legenda}` (baixada do Drive, só da pasta da ficha) ou `{origem:"upload", legenda}` (consome `fotos[]` em ordem; JPG/PNG até 20 MB). Máx. 80 fotos |
 
 ### `/api/sessions` — todos os endpoints
 

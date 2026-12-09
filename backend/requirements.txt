@@ -18,7 +18,7 @@ psycopg2-binary>=2.9.9
 # PDF do relatório gerado no servidor (download já com o número da ficha)
 weasyprint>=62.0
 
-# Gerador de Relatórios (DOCX; PDF via LibreOffice headless)
+# Gerador de Relatórios (DOCX)
 python-docx>=1.1.0
 Pillow>=10.4.0
 

@@ -4,14 +4,13 @@ Gerador de Relatórios (antigo sistema separado "gerador de relatorios").
 Fluxo: o operador escolhe o modelo e informa a ficha (campos do Center pré-preenchidos
 → /ficha), cola o texto da ficha (→ /analisar), gera a descrição com IA a partir das
 ocorrências do Center (→ /resumo), recebe as fotos da pasta da ficha no Drive
-(→ /drive/fotos), pode anexar outras e baixa o DOCX ou PDF (→ /documento).
+(→ /drive/fotos), pode anexar outras e baixa o DOCX (→ /documento).
 Nada é persistido: o documento é montado na hora com o que vem da tela.
 """
 
 import json
 import unicodedata
 from datetime import datetime
-from typing import Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -24,7 +23,7 @@ from app.agents.gerador_agent import gerar_descricao
 from app.core.security import CurrentUserDep
 from app.services.center_service import IBGE_UF, fetch_ficha_data
 from app.services.gerador import drive_fotos
-from app.services.gerador.documento import Foto, converter_docx_para_pdf, gerar_docx
+from app.services.gerador.documento import Foto, gerar_docx
 from app.services.gerador.modelos import MODELOS, ModeloRelatorio, get_modelo
 from app.services.gerador.ocorrencias import buscar_ocorrencias_relevantes, formatar_ocorrencias_para_ia
 from app.services.gerador.parser import parse_texto_ficha
@@ -34,10 +33,7 @@ router = APIRouter()
 MAX_FOTOS = 80
 MAX_BYTES_FOTO = 20 * 1024 * 1024  # 20 MB
 _TIPOS_IMAGEM = {"image/jpeg", "image/jpg", "image/png"}
-_MEDIA_TYPES = {
-    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "pdf": "application/pdf",
-}
+_MEDIA_TYPE_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 def _modelo_ou_404(modelo_id: str) -> ModeloRelatorio:
@@ -47,7 +43,7 @@ def _modelo_ou_404(modelo_id: str) -> ModeloRelatorio:
     return modelo
 
 
-def _nome_arquivo(modelo: ModeloRelatorio, dados: dict, ficha: str, ext: str) -> str:
+def _nome_arquivo(modelo: ModeloRelatorio, dados: dict, ficha: str, ext: str = "docx") -> str:
     """Ex.: "EGJ7201 - BRK 25_06_2026.docx" (placa; cai para o nº da ficha)."""
     base = str(dados.get(modelo.campo_nome_arquivo) or "").strip() if modelo.campo_nome_arquivo else ""
     base = base or ficha.strip() or "relatorio"
@@ -181,7 +177,6 @@ async def gerar_documento(
     resumo: str = Form(...),
     dados: str = Form("{}"),
     ficha: str = Form(""),
-    formato: Literal["docx", "pdf"] = Form("docx"),
     itens: str = Form(
         "[]",
         description='JSON, na ordem do documento: [{"origem": "drive", "id": "...", "legenda": "..."} '
@@ -242,9 +237,7 @@ async def gerar_documento(
 
     try:
         docx = await run_in_threadpool(gerar_docx, modelo_rel, dados_ficha, resumo, fotos_doc)
-        conteudo = docx if formato == "docx" else await run_in_threadpool(converter_docx_para_pdf, docx)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Erro ao gerar o documento: {exc}")
 
-    filename = _nome_arquivo(modelo_rel, dados_ficha, ficha, formato)
-    return _anexo(conteudo, filename, _MEDIA_TYPES[formato])
+    return _anexo(docx, _nome_arquivo(modelo_rel, dados_ficha, ficha), _MEDIA_TYPE_DOCX)

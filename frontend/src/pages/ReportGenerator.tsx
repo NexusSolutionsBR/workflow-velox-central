@@ -28,7 +28,6 @@ interface FotoItem {
 }
 interface FotoDrive { id: string; nome: string; mimeType: string }
 type Etapa = 1 | 2 | 3;
-type Formato = 'docx' | 'pdf';
 type Aviso = { tipo: 'erro' | 'aviso' | 'ok'; texto: string } | null;
 type StatusDrive =
   | { estado: 'carregando' }
@@ -74,6 +73,61 @@ const nomeDoArquivo = (disposition: string | undefined, fallback: string): strin
 const urlFotoDrive = (driveId: string, ficha: string) =>
   `${import.meta.env.VITE_API_URL}/gerador/drive/fotos/${encodeURIComponent(driveId)}?ficha=${encodeURIComponent(ficha)}`;
 
+// Mensagens da barra de progresso da IA, pela porcentagem simulada
+const FASES_IA: { ate: number; texto: string }[] = [
+  { ate: 12, texto: 'Buscando as ocorrências da ficha no Center...' },
+  { ate: 35, texto: 'Lendo e organizando as ocorrências...' },
+  { ate: 70, texto: 'A IA está redigindo a descrição da ocorrência...' },
+  { ate: 90, texto: 'Revisando o texto...' },
+  { ate: 101, texto: 'Finalizando, quase pronto...' },
+];
+
+/**
+ * Progresso simulado da geração com IA: o backend não informa o andamento, então a barra
+ * avança sozinha em curva (rápida no começo, desacelerando) e para em 95% até a resposta
+ * chegar; com `concluido`, completa 100%.
+ */
+const ProgressoIA: React.FC<{ concluido: boolean }> = ({ concluido }) => {
+  const [segundos, setSegundos] = useState(0);
+
+  useEffect(() => {
+    if (concluido) return;
+    const inicio = performance.now();
+    const timer = window.setInterval(() => setSegundos((performance.now() - inicio) / 1000), 250);
+    return () => window.clearInterval(timer);
+  }, [concluido]);
+
+  const pct = concluido ? 100 : 95 * (1 - Math.exp(-segundos / 9));
+  const fase = concluido ? 'Texto pronto!' : (FASES_IA.find(f => pct < f.ate) ?? FASES_IA[FASES_IA.length - 1]).texto;
+
+  return (
+    <div className={`gr-progresso ${concluido ? 'concluido' : ''}`} role="status" aria-live="polite">
+      <div className="gr-progresso-topo">
+        <span>
+          {concluido ? <Check size={16} /> : <Sparkles size={16} className="gr-progresso-icone" />}
+          {fase}
+        </span>
+        <strong>{Math.floor(pct)}%</strong>
+      </div>
+      <div
+        className="gr-progresso-trilho"
+        role="progressbar"
+        aria-label="Geração da descrição com IA"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.floor(pct)}
+      >
+        <div className="gr-progresso-barra" style={{ width: `${pct}%` }} />
+      </div>
+      {!concluido && (
+        <p className="gr-progresso-rodape">
+          {Math.floor(segundos)}s — costuma levar de 15 a 40 segundos. Você pode voltar à etapa 1 se precisar corrigir algo.
+        </p>
+      )}
+    </div>
+  );
+};
+
 export const ReportGenerator: React.FC = () => {
   const [modelos, setModelos] = useState<ModeloRelatorio[]>([]);
   const [modeloId, setModeloId] = useState('');
@@ -84,7 +138,6 @@ export const ReportGenerator: React.FC = () => {
   const [dados, setDados] = useState<Record<string, string>>({});
   const [resumo, setResumo] = useState('');
   const [fotos, setFotos] = useState<FotoItem[]>([]);
-  const [formato, setFormato] = useState<Formato>('docx');
 
   const [carregando, setCarregando] = useState<'' | 'analisar' | 'resumo' | 'documento'>('');
   const [buscandoCenter, setBuscandoCenter] = useState(false);
@@ -93,14 +146,29 @@ export const ReportGenerator: React.FC = () => {
   const [arrastandoArquivo, setArrastandoArquivo] = useState(false);
   const [fotoArrastada, setFotoArrastada] = useState<string | null>(null);
   const [fotoAlvo, setFotoAlvo] = useState<string | null>(null);
+  // Barra de progresso da IA: "execucao" reinicia a barra a cada geração; "concluindo" mostra 100% por um instante
+  const [progressoIA, setProgressoIA] = useState<'off' | 'rodando' | 'concluindo'>('off');
+  const [execucaoIA, setExecucaoIA] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fotosRef = useRef<FotoItem[]>([]);
   // Evita repetir a mesma consulta: "modelo:ficha" já buscado no Center / ficha já buscada no Drive
   const centerBuscadoRef = useRef('');
   const driveBuscadoRef = useRef('');
+  // Geração com IA: "modelo:ficha" já disparado automaticamente ao entrar na etapa 2, a requisição
+  // vigente (respostas de uma geração antiga ou cancelada são descartadas) e como cancelá-la
+  const resumoAutoRef = useRef('');
+  const resumoReqRef = useRef(0);
+  const resumoAbortRef = useRef<AbortController | null>(null);
+  const progressoTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => { fotosRef.current = fotos; }, [fotos]);
+
+  // Ao sair da página: cancela a geração em andamento
+  useEffect(() => () => {
+    resumoAbortRef.current?.abort();
+    window.clearTimeout(progressoTimerRef.current);
+  }, []);
 
   const modelo = modelos.find(m => m.id === modeloId);
 
@@ -212,9 +280,17 @@ export const ReportGenerator: React.FC = () => {
 
   const irPara = (n: Etapa) => {
     setAviso(null);
+    if (n !== 2 && carregando === 'resumo') cancelarResumo();
     setEtapa(n);
     if (n >= 2) buscarDadosCenter(ficha.trim(), modeloId);
     if (n === 3) carregarFotosDrive(ficha.trim());
+    // Etapa 2: começa a gerar sozinha, sem esperar o clique — uma vez por modelo+ficha e só se
+    // ainda não há texto (voltar da etapa 3 não refaz nem apaga o que o operador revisou)
+    const chave = `${modeloId}:${ficha.trim()}`;
+    if (n === 2 && ficha.trim() && !resumo.trim() && resumoAutoRef.current !== chave) {
+      resumoAutoRef.current = chave;
+      gerarResumo(true);
+    }
   };
 
   // ── Etapa 1: dados da ficha ──
@@ -242,28 +318,67 @@ export const ReportGenerator: React.FC = () => {
   };
 
   // ── Etapa 2: descrição com IA ──
-  const gerarResumo = async () => {
-    if (!ficha.trim()) {
+  /** `automatico`: disparado ao entrar na etapa 2 (sem confirmação; numa falha, tenta de novo na próxima entrada). */
+  const gerarResumo = async (automatico = false) => {
+    const numero = ficha.trim();
+    if (!numero) {
       setAviso({ tipo: 'erro', texto: 'Informe o número da ficha do Center.' });
       return;
     }
-    if (resumo.trim() && !window.confirm('Gerar o texto novamente substitui a descrição atual. Continuar?')) return;
+    if (!automatico && resumo.trim() && !window.confirm('Gerar o texto novamente substitui a descrição atual. Continuar?')) return;
+
+    resumoAbortRef.current?.abort();
+    const controle = new AbortController();
+    resumoAbortRef.current = controle;
+    const req = ++resumoReqRef.current;
+    window.clearTimeout(progressoTimerRef.current);
+    setExecucaoIA(n => n + 1);
+    setProgressoIA('rodando');
     setCarregando('resumo');
     setAviso(null);
+
+    let sucesso = false;
     try {
-      const res = await api.post('/gerador/resumo', { modelo: modeloId, ficha: ficha.trim(), dados });
+      const res = await api.post(
+        '/gerador/resumo',
+        { modelo: modeloId, ficha: numero, dados },
+        { signal: controle.signal, timeout: 180000 },
+      );
+      if (req !== resumoReqRef.current) return; // substituída por outra geração ou cancelada
       if (res.data.status === 'warning') {
         setAviso({ tipo: 'aviso', texto: `${res.data.mensagem} Você pode escrever a descrição manualmente.` });
       } else {
+        sucesso = true;
         setResumo(res.data.resumo);
         setAviso({ tipo: 'ok', texto: `Texto gerado a partir de ${res.data.totalOcorrencias} ocorrência(s). Revise antes de avançar.` });
       }
     } catch (err) {
+      if (req !== resumoReqRef.current || axios.isCancel(err)) return;
+      if (automatico) resumoAutoRef.current = '';
       setAviso({ tipo: 'erro', texto: await mensagemErro(err, 'Falha ao gerar o texto.') });
     } finally {
-      setCarregando('');
+      if (req === resumoReqRef.current) {
+        resumoAbortRef.current = null;
+        setCarregando('');
+        if (sucesso) {
+          setProgressoIA('concluindo');
+          progressoTimerRef.current = window.setTimeout(() => setProgressoIA('off'), 900);
+        } else {
+          setProgressoIA('off');
+        }
+      }
     }
   };
+
+  /** Cancela a geração em andamento (botão Cancelar ou saída da etapa 2). */
+  function cancelarResumo() {
+    resumoAbortRef.current?.abort();
+    resumoAbortRef.current = null;
+    resumoReqRef.current++;
+    resumoAutoRef.current = ''; // ao voltar à etapa 2, gera de novo
+    setCarregando('');
+    setProgressoIA('off');
+  }
 
   // ── Etapa 3: fotos ──
   const adicionarArquivos = useCallback((files: FileList | File[]) => {
@@ -331,7 +446,6 @@ export const ReportGenerator: React.FC = () => {
       form.append('dados', JSON.stringify(dados));
       form.append('resumo', resumo);
       form.append('ficha', ficha.trim());
-      form.append('formato', formato);
       form.append('itens', JSON.stringify(selecionadas.map(f => (
         f.origem === 'drive'
           ? { origem: 'drive', id: f.driveId, legenda: f.legenda }
@@ -340,7 +454,7 @@ export const ReportGenerator: React.FC = () => {
       selecionadas.forEach(f => { if (f.origem === 'upload' && f.file) form.append('fotos', f.file); });
 
       const res = await api.post('/gerador/documento', form, { responseType: 'blob', timeout: 300000 });
-      const nome = nomeDoArquivo(res.headers['content-disposition'], `relatorio.${formato}`);
+      const nome = nomeDoArquivo(res.headers['content-disposition'], 'relatorio.docx');
       const url = URL.createObjectURL(res.data);
       const link = document.createElement('a');
       link.href = url;
@@ -365,10 +479,10 @@ export const ReportGenerator: React.FC = () => {
     setDados(camposVazios(modelo));
     setFicha('');
     setResumo('');
-    setFormato('docx');
     setStatusDrive(null);
     centerBuscadoRef.current = '';
     driveBuscadoRef.current = '';
+    resumoAutoRef.current = '';
     irPara(1);
   };
 
@@ -472,6 +586,9 @@ export const ReportGenerator: React.FC = () => {
               {carregando === 'analisar' ? <Loader2 size={18} className="spin" /> : <ClipboardPaste size={18} />}
               Analisar dados
             </button>
+            <button className="btn btn-primary" onClick={() => irPara(2)} disabled={ocupado || !modelo}>
+              Avançar <ArrowRight size={18} />
+            </button>
           </div>
 
           {modelo?.secoes.map(secao => (
@@ -492,13 +609,6 @@ export const ReportGenerator: React.FC = () => {
               </div>
             </fieldset>
           ))}
-
-          <div className="gr-nav">
-            <span />
-            <button className="btn btn-primary" onClick={() => irPara(2)} disabled={ocupado || !modelo}>
-              Avançar <ArrowRight size={18} />
-            </button>
-          </div>
         </section>
       )}
 
@@ -507,29 +617,41 @@ export const ReportGenerator: React.FC = () => {
           <h2 className="card-title"><Sparkles size={20} /> 2. Descrição da ocorrência</h2>
           <p className="gr-help">
             As ocorrências registradas no Center para a ficha são enviadas à IA, que escreve o texto corrido.
+            A geração começa sozinha ao chegar nesta etapa.
           </p>
 
           <div className="gr-ficha-row">
             {campoFicha('gr-ficha-2')}
-            <button className="btn btn-primary" onClick={gerarResumo} disabled={ocupado || !ficha.trim()}>
-              {carregando === 'resumo' ? <Loader2 size={18} className="spin" /> : <Sparkles size={18} />}
-              {carregando === 'resumo' ? 'Gerando texto...' : resumo.trim() ? 'Gerar novamente' : 'Gerar com IA'}
-            </button>
+            {carregando === 'resumo' ? (
+              <button className="btn gr-btn-ghost" onClick={cancelarResumo}>
+                <X size={18} /> Cancelar
+              </button>
+            ) : (
+              <button className="btn btn-primary" onClick={() => gerarResumo()} disabled={ocupado || !ficha.trim()}>
+                <Sparkles size={18} />
+                {resumo.trim() ? 'Gerar novamente' : 'Gerar com IA'}
+              </button>
+            )}
           </div>
+
+          {progressoIA !== 'off' && <ProgressoIA key={execucaoIA} concluido={progressoIA === 'concluindo'} />}
 
           <div className="input-group">
             <label htmlFor="gr-resumo">Texto do relatório (revise e ajuste; vai para o documento exatamente como está)</label>
             <textarea
               id="gr-resumo"
               className="input-control gr-textarea gr-textarea-tall"
-              placeholder="O texto gerado aparece aqui. Separe os parágrafos com uma linha em branco."
+              placeholder={carregando === 'resumo'
+                ? 'A descrição aparece aqui assim que a IA terminar...'
+                : 'O texto gerado aparece aqui. Separe os parágrafos com uma linha em branco.'}
               value={resumo}
               onChange={e => setResumo(e.target.value)}
+              readOnly={carregando === 'resumo'}
             />
           </div>
 
           <div className="gr-nav">
-            <button className="btn gr-btn-ghost" onClick={() => irPara(1)} disabled={ocupado}>
+            <button className="btn gr-btn-ghost" onClick={() => irPara(1)} disabled={ocupado && carregando !== 'resumo'}>
               <ArrowLeft size={18} /> Voltar
             </button>
             <button className="btn btn-primary" onClick={() => irPara(3)} disabled={ocupado || !resumo.trim()}>
@@ -699,21 +821,6 @@ export const ReportGenerator: React.FC = () => {
             />
           </div>
 
-          <div className="gr-formato" role="radiogroup" aria-label="Formato do documento">
-            <span>Formato:</span>
-            {(['docx', 'pdf'] as Formato[]).map(f => (
-              <label key={f} className={`gr-formato-opcao ${formato === f ? 'selected' : ''}`}>
-                <input
-                  type="radio"
-                  name="gr-formato"
-                  value={f}
-                  checked={formato === f}
-                  onChange={() => setFormato(f)}
-                />
-                {f === 'docx' ? 'DOCX (Word)' : 'PDF'}
-              </label>
-            ))}
-          </div>
 
           <div className="gr-nav">
             <button className="btn gr-btn-ghost" onClick={() => irPara(2)} disabled={ocupado}>
@@ -727,7 +834,7 @@ export const ReportGenerator: React.FC = () => {
               {carregando === 'documento' ? <Loader2 size={18} className="spin" /> : <FileDown size={18} />}
               {carregando === 'documento'
                 ? 'Gerando documento...'
-                : `Gerar ${formato.toUpperCase()} (${totalSelecionadas} foto${totalSelecionadas === 1 ? '' : 's'})`}
+                : `Gerar DOCX (${totalSelecionadas} foto${totalSelecionadas === 1 ? '' : 's'})`}
             </button>
           </div>
         </section>
