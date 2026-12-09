@@ -21,6 +21,12 @@ async def lifespan(app: FastAPI):
         conn.execute(text("ALTER TABLE session ADD COLUMN IF NOT EXISTS center_duplicate BOOLEAN DEFAULT FALSE"))
         conn.execute(text("ALTER TABLE session ADD COLUMN IF NOT EXISTS error_message VARCHAR"))
         conn.commit()
+    # Auditoria no formato antigo (uma linha por requisição, inclusive polling): limpa e renomeia
+    from app.core.audit import limpar_registros_antigos
+    try:
+        limpar_registros_antigos()
+    except Exception as exc:
+        print(f"⚠️ Falha ao migrar a auditoria antiga (o sistema segue normalmente): {exc}")
     yield
 
 import os

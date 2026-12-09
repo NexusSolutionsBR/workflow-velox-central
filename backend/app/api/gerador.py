@@ -14,12 +14,13 @@ from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.agents.gerador_agent import gerar_descricao
+from app.core.audit import anotar
 from app.core.security import CurrentUserDep
 from app.services.center_service import IBGE_UF, fetch_ficha_data
 from app.services.gerador import drive_fotos
@@ -142,9 +143,10 @@ class ResumoRequest(BaseModel):
 
 
 @router.post("/resumo")
-async def gerar_resumo(data: ResumoRequest, current_user: CurrentUserDep):
-    modelo = _modelo_ou_404(data.modelo)
+async def gerar_resumo(data: ResumoRequest, request: Request, current_user: CurrentUserDep):
     ficha = data.ficha.strip()
+    anotar(request, ficha=ficha, modelo=data.modelo)
+    modelo = _modelo_ou_404(data.modelo)
     if not ficha:
         raise HTTPException(status_code=400, detail="Informe o número da ficha")
 
@@ -172,6 +174,7 @@ async def gerar_resumo(data: ResumoRequest, current_user: CurrentUserDep):
 
 @router.post("/documento")
 async def gerar_documento(
+    request: Request,
     current_user: CurrentUserDep,
     modelo: str = Form(...),
     resumo: str = Form(...),
@@ -184,8 +187,9 @@ async def gerar_documento(
     ),
     fotos: list[UploadFile] = File(default=[]),
 ):
-    modelo_rel = _modelo_ou_404(modelo)
     ficha = ficha.strip()
+    anotar(request, ficha=ficha, modelo=modelo)
+    modelo_rel = _modelo_ou_404(modelo)
     if not resumo.strip():
         raise HTTPException(status_code=400, detail="A descrição da ocorrência está vazia")
 
@@ -199,6 +203,7 @@ async def gerar_documento(
     except ValueError:
         raise HTTPException(status_code=400, detail="Dados da ficha ou lista de fotos em formato inválido")
 
+    anotar(request, fotos=len(lista_itens))
     if len(lista_itens) > MAX_FOTOS:
         raise HTTPException(status_code=400, detail=f"Máximo de {MAX_FOTOS} fotos por relatório")
     if sum(1 for it in lista_itens if it["origem"] == "upload") != len(fotos):

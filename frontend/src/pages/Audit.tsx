@@ -20,6 +20,13 @@ interface AuditLog {
 
 const PER_PAGE = 50;
 
+// Rótulos dos detalhes gravados pelos endpoints (app/core/audit.py → anotar)
+const ROTULOS_DETALHE: Record<string, string> = {
+  email: 'E-mail digitado',
+  modelo: 'Modelo',
+  fotos: 'Fotos',
+};
+
 export const Audit = () => {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(false);
@@ -120,7 +127,7 @@ export const Audit = () => {
             <Search size={18} className="search-icon" />
             <input 
               type="text" 
-              placeholder="Buscar por ficha, sessão ou ação..." 
+              placeholder="Buscar por ficha, operador, sessão ou ação..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="search-input"
@@ -194,14 +201,18 @@ export const Audit = () => {
                               <div className="detail-section">
                                 <h4><FileText size={16} /> Detalhes da Requisição</h4>
                                 <ul>
+                                  {log.payload && typeof log.payload === 'object' && !Array.isArray(log.payload) &&
+                                    Object.entries(log.payload).map(([chave, valor]) => (
+                                      <li key={chave}><strong>{ROTULOS_DETALHE[chave] ?? chave}:</strong> {String(valor)}</li>
+                                    ))}
                                   <li><strong>IP:</strong> {log.ip || '-'}</li>
-                                  <li><strong>Endpoint:</strong> {log.endpoint || '-'}</li>
-                                  <li><strong>Sessão Completa:</strong> {log.session_id || '-'}</li>
+                                  <li><strong>Requisição:</strong> {log.endpoint || '-'}</li>
+                                  <li><strong>Sessão completa:</strong> {log.session_id || '-'}</li>
                                   <li><strong>Usuário ID:</strong> {log.user_id || '-'}</li>
                                 </ul>
                               </div>
 
-                              {log.payload && (
+                              {log.payload && (typeof log.payload !== 'object' || Array.isArray(log.payload)) && (
                                 <div className="detail-section full-width">
                                   <h4>Payload / Dados</h4>
                                   <pre className="json-pre">{JSON.stringify(log.payload, null, 2)}</pre>

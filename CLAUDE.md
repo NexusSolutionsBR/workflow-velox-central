@@ -202,7 +202,7 @@ Logs do pipeline são escritos no Redis (`pipeline_logs:{session_id}`, lista, TT
 ### Auth e auditoria
 
 - JWT (HS256) emitido por `/api/auth/login`, validado pela dep `CurrentUserDep` (`app/core/security.py`). Sem refresh token.
-- `AuditLogMiddleware` (`app/core/audit.py`) loga silenciosamente todas as requests em `/api/sessions`, `/api/center`, `/api/auth` e `/api/gerador` na tabela `audit_log`. Não aborta em token inválido — a enforcement é por rota.
+- `AuditLogMiddleware` (`app/core/audit.py`) grava na tabela `audit_log` só as **ações do operador** listadas em `_ACOES` (login, iniciar/parar processamento, gerar/salvar/apagar relatório, PDF, export, Gerador etc.), com rótulo legível em pt-BR. Polling (`/tracker`, `/status`), listagens e prévias **não** entram — rota nova que mereça auditoria precisa ser adicionada em `_ACOES`. Ficha/sessão vêm do caminho (`/sessions/{id}/…` → ficha do `SessionRecord`), da query `?ficha=` ou do endpoint via `anotar(request, ficha=…, …)` quando estão no corpo; outros campos de `anotar` vão para os detalhes (payload). Login recusado fica registrado com o e-mail digitado. IP: `X-Real-IP` (Nginx) ou o da conexão. Não aborta em token inválido — a enforcement é por rota.
 
 ### Frontend (`frontend/src/pages/Dashboard.tsx`)
 

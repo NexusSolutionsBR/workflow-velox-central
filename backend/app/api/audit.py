@@ -18,14 +18,16 @@ def get_audit_logs(
     search: Annotated[Optional[str], Query(max_length=200)] = None,
 ):
     """Logs de auditoria paginados (mais recentes primeiro). `search` filtra por
-    ficha, sessão ou ação (contém, sem diferenciar maiúsculas)."""
+    ficha, sessão, ação ou nome do operador (contém, sem diferenciar maiúsculas)."""
     filters = []
     if search and search.strip():
         term = f"%{search.strip()}%"
+        operadores = select(User.id).where(col(User.name).ilike(term))
         filters.append(or_(
             col(AuditLog.ficha).ilike(term),
             col(AuditLog.session_id).ilike(term),
             col(AuditLog.action).ilike(term),
+            col(AuditLog.user_id).in_(operadores),
         ))
 
     total = session.exec(select(func.count()).select_from(AuditLog).where(*filters)).one()
@@ -54,10 +56,17 @@ def get_audit_logs(
             except Exception:
                 pass
 
+        if log.user_id:
+            user_name = users.get(log.user_id)
+        elif isinstance(payload_data, dict) and payload_data.get("email"):
+            user_name = f"{payload_data['email']} (não autenticado)"  # login recusado
+        else:
+            user_name = "Não autenticado"
+
         result.append({
             "id": log.id,
             "user_id": log.user_id,
-            "user_name": users.get(log.user_id) if log.user_id else "Não autenticado",
+            "user_name": user_name,
             "action": log.action,
             "endpoint": log.endpoint,
             "session_id": log.session_id,

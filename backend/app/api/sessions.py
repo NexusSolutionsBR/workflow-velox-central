@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from html import escape
 import re
 import unicodedata
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.responses import PlainTextResponse, JSONResponse, HTMLResponse, Response
 from fastapi.concurrency import run_in_threadpool
 from pathlib import Path
@@ -16,6 +16,7 @@ from sqlmodel import select, Session, col, and_, or_
 import redis as redis_lib
 from app.core.config import settings
 from app.core.database import get_session
+from app.core.audit import anotar
 from app.core.security import DbSessionDep, CurrentUserDep, AdminUserDep
 from app.models.domain import SessionRecord, Summary, ScheduledSync, User
 from app.services.tasks import process_session, summarize_session, sync_session_images
@@ -306,7 +307,8 @@ def track_sessions(
 
 
 @router.post("/start", response_model=StartSessionResponse)
-def start_processing(data: StartSessionRequest, current_user: CurrentUserDep, session: DbSessionDep):
+def start_processing(data: StartSessionRequest, request: Request, current_user: CurrentUserDep, session: DbSessionDep):
+    anotar(request, ficha=data.ficha)
     if not data.url or not data.ficha:
         raise HTTPException(status_code=400, detail="URL e Ficha são obrigatórios")
 
@@ -325,6 +327,7 @@ def start_processing(data: StartSessionRequest, current_user: CurrentUserDep, se
 
     if not session_id or len(session_id) < 5:
         raise HTTPException(status_code=400, detail="Não foi possível extrair o sessionId da URL")
+    anotar(request, session_id=session_id)
 
     # Impede processar a mesma ficha em duplicidade. Reprocessar a MESMA sessão é
     # permitido (o pipeline cancela o sync antigo); o bloqueio é só para outra sessão.

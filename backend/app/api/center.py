@@ -1,7 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Any
 from sqlmodel import select
+from app.core.audit import anotar
 from app.core.security import DbSessionDep, CurrentUserDep
 from app.models.domain import Summary, SessionRecord
 from app.services.center_service import insert_occurrence
@@ -20,7 +21,8 @@ class InsertMGMResponse(BaseModel):
 
 
 @router.post("/mgm", response_model=InsertMGMResponse)
-async def insert_mgm(data: InsertMGMRequest, current_user: CurrentUserDep, session: DbSessionDep):
+async def insert_mgm(data: InsertMGMRequest, request: Request, current_user: CurrentUserDep, session: DbSessionDep):
+    anotar(request, session_id=data.sessionId)
     if not data.sessionId or not data.summaryText:
         raise HTTPException(status_code=400, detail="Faltam dados")
 
