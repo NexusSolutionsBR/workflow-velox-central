@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, ShieldAlert, LogOut, Menu, Clock, History, FileText, FilePlus2 } from 'lucide-react';
+import { Workflow, ShieldAlert, LogOut, Menu, Clock, History, FileText, FilePlus2 } from 'lucide-react';
 import logoVelox from '../assets/logo-velox.png';
 import './Layout.css';
 
@@ -85,20 +85,18 @@ export const Layout: React.FC = () => {
             className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
             onClick={() => setIsSidebarOpen(false)}
           >
-            <LayoutDashboard size={20} />
-            <span>Dashboard</span>
+            <Workflow size={20} />
+            <span>Automação</span>
           </NavLink>
 
-          {isAdmin && (
-            <NavLink
-              to="/auditoria"
-              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-              onClick={() => setIsSidebarOpen(false)}
-            >
-              <ShieldAlert size={20} />
-              <span>Auditoria</span>
-            </NavLink>
-          )}
+          <NavLink
+            to="/gerador-relatorios"
+            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+            onClick={() => setIsSidebarOpen(false)}
+          >
+            <FilePlus2 size={20} />
+            <span>Gerador de Relatórios</span>
+          </NavLink>
 
           <NavLink
             to="/fichas"
@@ -119,15 +117,6 @@ export const Layout: React.FC = () => {
           </NavLink>
 
           <NavLink
-            to="/gerador-relatorios"
-            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-            onClick={() => setIsSidebarOpen(false)}
-          >
-            <FilePlus2 size={20} />
-            <span>Gerador de Relatórios</span>
-          </NavLink>
-
-          <NavLink
             to="/tarefas-pendentes"
             className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
             onClick={() => setIsSidebarOpen(false)}
@@ -138,6 +127,17 @@ export const Layout: React.FC = () => {
               <span className="nav-badge">{pendingCount}</span>
             )}
           </NavLink>
+
+          {isAdmin && (
+            <NavLink
+              to="/auditoria"
+              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              onClick={() => setIsSidebarOpen(false)}
+            >
+              <ShieldAlert size={20} />
+              <span>Auditoria</span>
+            </NavLink>
+          )}
         </nav>
 
         <div className="sidebar-footer">

@@ -46,7 +46,7 @@ Rotas protegidas são filhas de `<Route element={<Layout />}>`. O `Layout` rende
 ### `Layout.tsx`
 
 Sidebar persistente com:
-- Navegação: Dashboard, Auditoria, Tarefas Pendentes
+- Navegação, nesta ordem: Automação (`/dashboard`), Gerador de Relatórios, Fichas, Relatório por Ficha, Tarefas Pendentes e Auditoria (só ADMIN, por último)
 - **Badge de contagem** no item "Tarefas Pendentes" — faz polling `GET /sessions/scheduled-syncs` a cada 30s e exibe a quantidade de tarefas `PENDING` em vermelho
 - Botão Sair (limpa `localStorage`)
 - Toggle mobile (hamburger) com overlay
